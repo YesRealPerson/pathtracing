@@ -40,6 +40,11 @@ namespace CGL
     return make_gpu_ray(c.pos, d, c.nclip, c.fclip);
   }
 
+  __device__ inline bool gpu_coin_flip(curandStatePhilox4_32_10_t *rng, float chance)
+  {
+    return curand_uniform(rng) < chance;
+  }
+
   // see UniformGridSampler2D
   __device__ inline Vector2D gpu_sample_grid_2d(curandStatePhilox4_32_10_t *rng)
   {
@@ -234,8 +239,19 @@ namespace CGL
       if (!tracer.closest(r, hit))
         break;
 
-      if (depth == scene.max_ray_depth) L_out += scene.bsdfs[hit.bsdf_id].radiance;
-      if (scene.bsdfs[hit.bsdf_id].type == EMISSIVE) break;
+      if (depth == scene.max_ray_depth)
+        L_out += scene.bsdfs[hit.bsdf_id].radiance;
+      if (scene.bsdfs[hit.bsdf_id].type == EMISSIVE)
+        break;
+
+      // Russian Roulette
+
+      if (depth < scene.max_ray_depth - 1)
+      {
+        if (gpu_coin_flip(rng, 0.35f))
+          break;
+        fr = fr / 0.65f;
+      }
 
       // Light at hit point, initial hit has fr of 1
       L_out += fr * bounce(scene, tracer, rng, r, hit);
@@ -254,7 +270,7 @@ namespace CGL
       Vector3D nextf = bsdf_sample_f(scene.bsdfs[hit.bsdf_id], rng, &wi, &pdf);
       Vector3D wiw = o2w * wi;
       float theta = dot(hit.n, wiw);
-      fr = fr* nextf * theta / pdf;
+      fr = fr *nextf *theta / pdf;
       r = make_gpu_ray(hit_p + EPS_F2 * wiw, wiw, 0.f, INF_F);
       depth--;
     }

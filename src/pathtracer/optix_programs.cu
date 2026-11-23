@@ -129,10 +129,35 @@ extern "C" __global__ void __raygen__render()
   const uint3 idx = optixGetLaunchIndex();
   int x = (int)idx.x, y = (int)idx.y;
   int id = y * lp().w + x;
+  if (lp().converge[id])
+    return;
 
   curandStatePhilox4_32_10_t rng = lp().states[id];
-  lp().accum[id] += trace_pixel(lp().scene, OptixTracer{}, lp().cam,
-                                  x, y, lp().w, lp().h, &rng);
+  Vector3D L_out = trace_pixel(lp().scene, OptixTracer{}, lp().cam,
+                               x, y, lp().w, lp().h, &rng);
+  lp().accum[id] += L_out;
+
+  // Adaptive sampling: track (s1, s2, # samples) of the illuminance and stop
+  // the pixel once the 95% confidence interval is within maxTolerance.
+  Vector3D sigma = lp().s12[id]; // (s1, s2, # of itrs)
+  float lum = L_out.illum();
+  sigma += Vector3D(lum, lum * lum, 1);
+  float n = sigma.z;
+  if (((int)n) % lp().scene.samples_per_batch == 0 && n > 1)
+  {
+    float s1 = sigma.x;
+    float s2 = sigma.y;
+    float s = (s2 - s1 * s1 / n) / (n - 1);
+    s = fmaxf(s, 0.f);
+    s = sqrtf(s);
+    float mu = s1 / n;
+    float I = 1.96f * (s / sqrt(n));
+    if (I <= lp().scene.maxTolerance * mu)
+    {
+      lp().converge[id] = true;
+    }
+  }
+  lp().s12[id] = sigma;
   lp().states[id] = rng;
 }
 

@@ -19,6 +19,8 @@ struct OptixLaunchParams {
   GPUSceneView scene;                // primitives, BSDFs, lights, settings
   GPUCamera cam;
   Vector3D *accum;                   // GPURenderBuffers::d_out
+  Vector3D *s12;                     // GPURenderBuffers::s12 (adaptive sampling)
+  bool *converge;                    // GPURenderBuffers::converge
   curandStatePhilox4_32_10 *states;  // GPURenderBuffers::states
   int w, h;
   OptixTraversableHandle handle;     // OptiX's BVH over scene.primitives (the IAS)

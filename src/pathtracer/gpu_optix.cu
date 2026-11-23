@@ -484,13 +484,15 @@ void optix_build_accel(GPUOptixState *s, const GPUSceneView &scene)
 void optix_render(GPUOptixState *s, const GPUSceneView &scene,
                   const GPUCamera cam, GPURenderBuffers &buf)
 {
-  if (!buf.states || !buf.d_out || !s->ias.handle)
+  if (!buf.states || !buf.d_out || !buf.s12 || !buf.converge || !s->ias.handle)
     return;
 
   OptixLaunchParams params;
   params.scene = scene;
   params.cam = cam;
   params.accum = buf.d_out;
+  params.s12 = buf.s12;
+  params.converge = buf.converge;
   params.states = buf.states;
   params.w = buf.w;
   params.h = buf.h;

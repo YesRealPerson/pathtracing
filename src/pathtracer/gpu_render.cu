@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 // From CUDA docs
 #define CUDA_CALL(x)                                  \
@@ -58,8 +59,14 @@ namespace CGL
       CUDA_CALL(cudaFree(buf.states));
     if (buf.d_out)
       CUDA_CALL(cudaFree(buf.d_out));
+    if (buf.s12)
+      CUDA_CALL(cudaFree(buf.s12));
+    if (buf.converge)
+      CUDA_CALL(cudaFree(buf.converge));
     buf.states = nullptr;
     buf.d_out = nullptr;
+    buf.s12 = nullptr;
+    buf.converge = nullptr;
     buf.w = buf.h = 0;
   }
 
@@ -69,17 +76,23 @@ namespace CGL
       return;
     // Already set up at this size: keep the RNG streams going, just reset
     // the accumulator for a fresh render
+    size_t pixels = (size_t)w * h;
     if (buf.states && buf.d_out && buf.w == w && buf.h == h)
     {
-      CUDA_CALL(cudaMemset(buf.d_out, 0, (size_t)w * h * sizeof(Vector3D)));
+      CUDA_CALL(cudaMemset(buf.d_out, 0, pixels * sizeof(Vector3D)));
+      CUDA_CALL(cudaMemset(buf.s12, 0, pixels * sizeof(Vector3D)));
+      CUDA_CALL(cudaMemset(buf.converge, 0, pixels * sizeof(bool)));
       return;
     }
 
     render_free(buf);
-    size_t pixels = (size_t)w * h;
     CUDA_CALL(cudaMalloc(&buf.states, pixels * sizeof(curandStatePhilox4_32_10_t)));
     CUDA_CALL(cudaMalloc(&buf.d_out, pixels * sizeof(Vector3D)));
     CUDA_CALL(cudaMemset(buf.d_out, 0, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMalloc(&buf.s12, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMemset(buf.s12, 0, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMalloc(&buf.converge, pixels * sizeof(bool)));
+    CUDA_CALL(cudaMemset(buf.converge, 0, pixels * sizeof(bool)));
     buf.w = w;
     buf.h = h;
 
@@ -88,16 +101,22 @@ namespace CGL
     CUDA_CALL(cudaDeviceSynchronize());
   }
 
-  void render_readback(const GPURenderBuffers &buf, Vector3D *host_out, int num_samples)
+  void render_readback(const GPURenderBuffers &buf, Vector3D *host_out)
   {
-    if (!buf.d_out || num_samples <= 0)
+    if (!buf.d_out || !buf.s12)
       return;
     size_t pixels = (size_t)buf.w * buf.h;
     CUDA_CALL(cudaMemcpy(host_out, buf.d_out, pixels * sizeof(Vector3D),
                          cudaMemcpyDeviceToHost));
-    float inv = 1.f / num_samples;
+    // s12 lives on the device; copy it back to read per-pixel sample counts
+    std::vector<Vector3D> s12(pixels);
+    CUDA_CALL(cudaMemcpy(s12.data(), buf.s12, pixels * sizeof(Vector3D),
+                         cudaMemcpyDeviceToHost));
     for (size_t i = 0; i < pixels; i++)
-      host_out[i] *= inv;
+    {
+      float n = s12[i].z; // number of samples actually taken
+      host_out[i] = n > 0.f ? host_out[i] * (1.f / n) : Vector3D(0.f);
+    }
   }
 
 } // namespace CGL

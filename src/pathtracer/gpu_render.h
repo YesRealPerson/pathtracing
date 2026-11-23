@@ -15,6 +15,8 @@ namespace CGL {
 struct GPURenderBuffers {
   curandStatePhilox4_32_10 *states = nullptr; // one RNG state per pixel
   Vector3D *d_out = nullptr;                  // device frame buffer
+  Vector3D *s12 = nullptr;                    // per pixel (s1, s2, # samples)
+  bool *converge = nullptr;                   // per pixel: adaptive sampling done
   int w = 0, h = 0;
 };
 
@@ -26,8 +28,9 @@ void render_init(GPURenderBuffers &buf, int w, int h);
 // Frees everything render_init allocated. Safe to call on empty buffers.
 void render_free(GPURenderBuffers &buf);
 
-// Copies the accumulator to host_out (w*h entries) divided by num_samples.
-void render_readback(const GPURenderBuffers &buf, Vector3D *host_out, int num_samples);
+// Copies the accumulator to host_out (w*h entries), each pixel divided by the
+// number of samples it actually took (adaptive sampling stops pixels early).
+void render_readback(const GPURenderBuffers &buf, Vector3D *host_out);
 
 } // namespace CGL
 
