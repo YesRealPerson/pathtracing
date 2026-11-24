@@ -85,12 +85,36 @@ namespace CGL
     switch (L.type)
     {
     case GPU_LIGHT_POINT:
+    case GPU_LIGHT_SPOT:
     {
       Vector3D d = L.position - p;
-      *distToLight = d.norm();
+      float d2 = d.norm2();
+      *distToLight = sqrtf(d2);
       *wi = d / *distToLight;
       *pdf = 1.f;
-      return L.radiance;
+      Vector3D rad = L.radiance;
+      if (L.inv_square)
+      {
+        // radiance holds intensity (glTF candela * color): E = I / d^2,
+        // windowed to zero at `range` as the glTF spec recommends.
+        float att = 1.f / fmaxf(d2, 1e-8f);
+        if (L.range > 0.f)
+        {
+          float q = d2 / (L.range * L.range); // (d / range)^2
+          float w = fminf(fmaxf(1.f - q * q, 0.f), 1.f);
+          att *= w * w;
+        }
+        rad = rad * att;
+      }
+      if (L.type == GPU_LIGHT_SPOT)
+      {
+        // glTF smooth cone falloff between the inner and outer angle
+        float cd = -dot(L.direction, *wi);
+        float t = (cd - L.cos_outer) / fmaxf(L.cos_inner - L.cos_outer, 1e-4f);
+        t = fminf(fmaxf(t, 0.f), 1.f);
+        rad = rad * (t * t);
+      }
+      return rad;
     }
     case GPU_LIGHT_DIRECTIONAL:
     {
@@ -126,32 +150,121 @@ namespace CGL
       return Vector3D(0.f);
     }
   }
+  // ---- Textures --------------------------------------------------------------
+
+  __device__ inline int wrap_texel(int i, int n, int mode)
+  {
+    if (mode == TEX_WRAP_CLAMP)
+      return min(max(i, 0), n - 1);
+    if (mode == TEX_WRAP_MIRROR)
+    {
+      int period = 2 * n;
+      int k = i % period;
+      if (k < 0)
+        k += period;
+      return k < n ? k : period - 1 - k;
+    }
+    int k = i % n; // repeat
+    return k < 0 ? k + n : k;
+  }
+
+  // sRGB byte -> linear float. (Computed inline: this code runs in the OptiX
+  // module, which can't see a __constant__ table set up from gpu_render.cu.)
+  __device__ inline float srgb_to_linear(uint32_t byte)
+  {
+    float c = byte * (1.f / 255.f);
+    return c <= 0.04045f ? c * (1.f / 12.92f) : powf((c + 0.055f) * (1.f / 1.055f), 2.4f);
+  }
+
+  __device__ inline Vector3D texel_linear(uint32_t t)
+  {
+    return Vector3D(srgb_to_linear(t & 0xff),
+                    srgb_to_linear((t >> 8) & 0xff),
+                    srgb_to_linear((t >> 16) & 0xff));
+  }
+
+  // Bilinear lookup with the slot's KHR_texture_transform applied. Filtering
+  // happens in linear space. (No mipmaps: the many samples per pixel already
+  // average the texture over each pixel's footprint.)
+  __device__ inline Vector3D sample_texture(const GPUSceneView &scene, const GPUTexRef &ref,
+                                            float u, float v)
+  {
+    const GPUTexture &tex = scene.textures[ref.tex];
+    float tu = ref.m[0] * u + ref.m[1] * v + ref.m[2];
+    float tv = ref.m[3] * u + ref.m[4] * v + ref.m[5];
+    if (!isfinite(tu) || !isfinite(tv))
+      return Vector3D(1.f);
+
+    float x = tu * tex.w - 0.5f, y = tv * tex.h - 0.5f;
+    float fx = floorf(x), fy = floorf(y);
+    float ax = x - fx, ay = y - fy;
+    // keep the integer math in range for huge (tiled) UVs
+    int ix = (int)fmodf(fx, (float)(tex.w * 1024)), iy = (int)fmodf(fy, (float)(tex.h * 1024));
+    int x0 = wrap_texel(ix, tex.w, tex.wrap_s), x1 = wrap_texel(ix + 1, tex.w, tex.wrap_s);
+    int y0 = wrap_texel(iy, tex.h, tex.wrap_t), y1 = wrap_texel(iy + 1, tex.h, tex.wrap_t);
+
+    const uint32_t *px = scene.texels + tex.offset;
+    Vector3D c00 = texel_linear(px[(size_t)y0 * tex.w + x0]);
+    Vector3D c10 = texel_linear(px[(size_t)y0 * tex.w + x1]);
+    Vector3D c01 = texel_linear(px[(size_t)y1 * tex.w + x0]);
+    Vector3D c11 = texel_linear(px[(size_t)y1 * tex.w + x1]);
+    return (c00 * (1.f - ax) + c10 * ax) * (1.f - ay) + (c01 * (1.f - ax) + c11 * ax) * ay;
+  }
+
+  // ---- Materials -------------------------------------------------------------
+
+  // A BSDF evaluated at one hit point (textures applied).
+  struct GPUShade
+  {
+    BSDFType_t type;    // copied from the GPUBSDF
+    Vector3D albedo;    // diffuse reflectance
+    Vector3D emission;  // emitted radiance
+    bool emitter_only;  // EMISSIVE: the path stops here
+    bool emit_indirect; // emission also counts on bounce rays
+  };
+
+  __device__ inline GPUShade shade_hit(const GPUSceneView &scene, const GPUIntersect &hit)
+  {
+    const GPUBSDF &b = scene.bsdfs[hit.bsdf_id];
+    GPUShade s;
+    s.type = b.type;
+    s.emitter_only = b.type == EMISSIVE;
+    s.emit_indirect = b.emit_indirect != 0;
+    s.albedo = s.emitter_only ? Vector3D(0.f) : b.reflectance;
+    s.emission = b.radiance;
+    if (b.base_tex.tex >= 0 && !s.emitter_only)
+      s.albedo = s.albedo * sample_texture(scene, b.base_tex, hit.u, hit.v);
+    if (b.emit_tex.tex >= 0)
+      s.emission = s.emission * sample_texture(scene, b.emit_tex, hit.u, hit.v);
+    return s;
+  }
+
   // Note function signature needs to change if we add other materials
   // For sample_f too
-  __device__ inline Vector3D bsdf_f(GPUBSDF bsdf)
+  __device__ inline Vector3D bsdf_f(const GPUShade &s)
   {
-    switch (bsdf.type)
+    switch (s.type)
     {
     case EMISSIVE:
       return Vector3D(0.f);
     case DIFFUSE:
-      return bsdf.reflectance / PI_F;
+      return s.albedo / PI_F;
     default:
       return Vector3D(0.f);
     }
   }
 
-  __device__ inline Vector3D bsdf_sample_f(GPUBSDF bsdf, curandStatePhilox4_32_10_t *rng,
+  __device__ inline Vector3D bsdf_sample_f(const GPUShade &s, curandStatePhilox4_32_10_t *rng,
                                            Vector3D *wi, float *pdf)
   {
-    Vector3D f = bsdf_f(bsdf);
-    switch (bsdf.type)
+    switch (s.type)
     {
     case EMISSIVE:
     case DIFFUSE:
       *wi = gpu_sample_cosine_hemisphere(rng, pdf);
-      return bsdf_f(bsdf);
+      return bsdf_f(s);
     default:
+      *pdf = 0.f;
       return Vector3D(0.f);
     }
   }
@@ -182,13 +295,12 @@ namespace CGL
   template <class Tracer>
   __device__ inline Vector3D bounce(const GPUSceneView &scene, const Tracer &tracer,
                                     curandStatePhilox4_32_10_t *rng,
-                                    GPURay r, GPUIntersect hit)
+                                    GPURay r, GPUIntersect hit, Vector3D fr)
   {
-    // hit is garaunteed to be properly filled
+    // hit is garaunteed to be properly filled; fr is the BSDF value there
     Vector3D L_out(0.f);
     // One bounce
     const Vector3D hit_p = r.o + r.d * hit.t;
-    Vector3D fr = bsdf_f(scene.bsdfs[hit.bsdf_id]);
     for (int j = 0; j < scene.num_lights; j++)
     {
       const GPULight light = scene.lights[j];
@@ -197,21 +309,22 @@ namespace CGL
       Vector3D out, wi;
       float dist, pdf;
       int n = scene.ns_area_light;
-      if (light.type == GPU_LIGHT_POINT || light.type == GPU_LIGHT_DIRECTIONAL)
+      if (light.type == GPU_LIGHT_POINT || light.type == GPU_LIGHT_DIRECTIONAL ||
+          light.type == GPU_LIGHT_SPOT)
         n = 1;
       for (int i = 0; i < n; i++)
       {
         Vector3D L = sample_L(light, rng, hit_p, &wi, &dist, &pdf);
-        GPURay i2l = make_gpu_ray(hit_p + EPS_F2 * hit.n, wi, 0.f, dist - EPS_F2); // origin at hit point, random direction
+        // light is behind the surface (geometric check stops light leaking
+        // through thin double-sided walls; shading check for the cosine)
+        float theta = dot(hit.n, wi);
+        if (theta <= 0.f || dot(hit.ng, wi) <= 0.f)
+          continue;
+        // Offset along the geometric normal, on the side the ray came from
+        GPURay i2l = make_gpu_ray(hit_p + EPS_F2 * hit.ng, wi, 0.f, dist - EPS_F2);
         // Nothign blocking th elight
         if (!tracer.any(i2l))
-        {
-          // both need to be in object coords
-          float theta = dot(hit.n, wi);
-          if (theta < 0)
-            continue; // light is behind the surface
           out += fr * L * theta / pdf;
-        }
       }
       L_out += out / n;
     }
@@ -239,9 +352,17 @@ namespace CGL
       if (!tracer.closest(r, hit))
         break;
 
+      const GPUShade shade = shade_hit(scene, hit);
+      if (scene.debug_albedo)
+      {
+        L_out = shade.albedo; // texture debugging: base color, no lighting
+        break;
+      }
       if (depth == scene.max_ray_depth)
-        L_out += scene.bsdfs[hit.bsdf_id].radiance;
-      if (scene.bsdfs[hit.bsdf_id].type == EMISSIVE)
+        L_out += shade.emission;      // seen directly (fr == 1 here)
+      else if (shade.emit_indirect)
+        L_out += fr * shade.emission; // reached by a bounce: lights the scene
+      if (shade.emitter_only)
         break;
 
       // Russian Roulette
@@ -254,24 +375,27 @@ namespace CGL
       }
 
       // Light at hit point, initial hit has fr of 1
-      L_out += fr * bounce(scene, tracer, rng, r, hit);
+      L_out += fr * bounce(scene, tracer, rng, r, hit, bsdf_f(shade));
 
       // Change of Basis stuff
       Matrix3x3 o2w;
       gpu_make_coord_space(o2w, hit.n);
-      Matrix3x3 w2o = o2w.T();
 
       Vector3D hit_p = r.o + r.d * hit.t;
-      Vector3D w_out = w2o * (-r.d);
 
       // Setup for next iter
       Vector3D wi;
       float pdf;
-      Vector3D nextf = bsdf_sample_f(scene.bsdfs[hit.bsdf_id], rng, &wi, &pdf);
+      Vector3D nextf = bsdf_sample_f(shade, rng, &wi, &pdf);
       Vector3D wiw = o2w * wi;
       float theta = dot(hit.n, wiw);
+      // pdf == 0 happens when curand_uniform returns exactly 1.0 (grazing
+      // sample); 0 / 0 would put a NaN (black pixel) in the accumulator.
+      // A direction below the actual surface would go through it.
+      if (pdf <= 0.f || dot(hit.ng, wiw) <= 0.f)
+        break;
       fr = fr *nextf *theta / pdf;
-      r = make_gpu_ray(hit_p + EPS_F2 * wiw, wiw, 0.f, INF_F);
+      r = make_gpu_ray(hit_p + EPS_F2 * hit.ng, wiw, 0.f, INF_F);
       depth--;
     }
     return L_out;

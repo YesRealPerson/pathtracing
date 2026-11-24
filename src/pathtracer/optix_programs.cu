@@ -77,12 +77,14 @@ namespace CGL
       int prim_id = (int)p0;
       const GPUPrimitive &p = lp().scene.primitives[prim_id];
       hit.t = __uint_as_float(p1);
+      hit.u = hit.v = 0.f;
       if (p.type == GPU_PRIM_SPHERE)
       {
         // Sphere normal: from the center (p.a) out through the hit point,
-        // same as Sphere::normal
+        // same as Sphere::normal. It is also the geometric normal.
         Vector3D hit_p = r.o + hit.t * r.d;
         hit.n = (hit_p - p.a).unit();
+        hit.ng = hit.n;
       }
       else
       {
@@ -91,8 +93,24 @@ namespace CGL
         float b1 = __uint_as_float(p2);
         float b2 = __uint_as_float(p3);
         float alpha = 1.f - b1 - b2;
-        hit.n = (alpha * p.na + b1 * p.nb + b2 * p.nc).unit();
+
+        Vector3D ng = cross(p.b - p.a, p.c - p.a);
+        float ng_len = ng.norm();
+        hit.ng = ng_len > 0.f ? ng / ng_len : Vector3D(0.f, 1.f, 0.f);
+
+        Vector3D n = alpha * p.na + b1 * p.nb + b2 * p.nc;
+        float n_len = n.norm();
+        hit.n = n_len > 0.f ? n / n_len : hit.ng;
+
+        hit.u = alpha * p.ta.u + b1 * p.tb.u + b2 * p.tc.u;
+        hit.v = alpha * p.ta.v + b1 * p.tb.v + b2 * p.tc.v;
       }
+      // Flip both normals to face the incoming ray, so double-sided surfaces
+      // (all glTF exports from Blender) shade correctly from either side.
+      if (dot(hit.ng, r.d) > 0.f)
+        hit.ng = -hit.ng;
+      if (dot(hit.n, hit.ng) < 0.f)
+        hit.n = -hit.n;
       hit.prim_id = prim_id;
       hit.bsdf_id = p.bsdf_id;
       return true;
@@ -152,7 +170,14 @@ extern "C" __global__ void __raygen__render()
     s = sqrtf(s);
     float mu = s1 / n;
     float I = 1.96f * (s / sqrt(n));
-    if (I <= lp().scene.maxTolerance * mu)
+    // All samples zero so far: the CI test is 0 <= 0 and would stop a pixel
+    // whose first batch was unlucky (thin geometry, partial coverage) at
+    // black. Use the "rule of three" instead: after n zero samples the 95%
+    // upper bound on the chance of a nonzero sample is 3/n, so stop once
+    // that is within the tolerance. Truly black pixels still stop early.
+    bool done = mu > 0.f ? I <= lp().scene.maxTolerance * mu
+                         : n * lp().scene.maxTolerance >= 3.f;
+    if (done)
     {
       lp().converge[id] = true;
     }

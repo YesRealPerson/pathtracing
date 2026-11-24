@@ -18,7 +18,9 @@ namespace CGL
   struct GPUIntersect
   {
     float t;
-    Vector3D n;  // shading normal at the hit
+    Vector3D n;  // shading normal, flipped to the side the ray came from
+    Vector3D ng; // geometric normal, same side as n
+    float u, v;  // interpolated texture coordinates (0 if the mesh has none)
     int prim_id; // index into scene.primitives (-1 = miss)
     int bsdf_id; // copied from the primitive
   };
