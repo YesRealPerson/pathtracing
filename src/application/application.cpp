@@ -42,6 +42,7 @@ Application::Application(AppConfig config, bool gl) {
   renderer->set_filmic(config.pathtracer_filmic);
   renderer->set_white(config.pathtracer_white);
   renderer->set_denoise(config.pathtracer_denoise);
+  renderer->set_upscale(config.pathtracer_upscale);
   renderer->set_sky(config.pathtracer_sky);
   filename = config.pathtracer_filename;
 }
@@ -510,6 +511,9 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
         break;
       case 'V': // fixed random sequence on / off
         renderer->toggle_live_fixed_seed();
+        break;
+      case 'U': // 2x upscaling (render at half size) on / off
+        renderer->toggle_upscale();
         break;
       case ' ':
         reset_camera();

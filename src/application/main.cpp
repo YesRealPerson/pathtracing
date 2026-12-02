@@ -37,6 +37,8 @@ void usage(const char *binaryName) {
   printf("  -x  <FLOAT>      Exposure in stops (image scaled by 2^x, default 0)\n");
   printf("  -T               Filmic (ACES) tone mapping instead of clipping\n");
   printf("  -D               Denoise the result (OptiX AI denoiser)\n");
+  printf("  -U               Live mode: trace at half size and upscale 2x with the\n"
+         "                   denoiser (DLSS-style; needs -D or G)\n");
   printf("  -K  <R> <G> <B>  Constant sky radiance for rays that leave the scene\n"
          "                   (GPU; default 0 0 0 = black)\n");
   printf("  -W  <WHITE>      Highlight compression: brightness WHITE (after\n"
@@ -131,11 +133,14 @@ int main(int argc, char **argv) {
       config.pathtracer_accumulate_bounces = settings.pathtracer_accumulate_bounces;
     }
   } else {
-    while ((opt = getopt(argc, argv, "s:l:t:m:o:e:h:H:f:r:c:b:d:a:p:x:TW:DK:")) !=
+    while ((opt = getopt(argc, argv, "s:l:t:m:o:e:h:H:f:r:c:b:d:a:p:x:TW:DK:U")) !=
            -1) { // for each option...
       switch (opt) {
       case 'D':
         config.pathtracer_denoise = true;
+        break;
+      case 'U':
+        config.pathtracer_upscale = true;
         break;
       case 'K': // -K <r> <g> <b>: constant sky radiance
         if (optind + 1 >= argc) {

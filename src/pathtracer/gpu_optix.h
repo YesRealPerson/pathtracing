@@ -40,10 +40,15 @@ const Vector3D *optix_denoise_device(GPUOptixState *state, const GPURenderBuffer
 // output, warped by motion vectors computed from the camera change (cam is
 // this frame's camera), so the result doesn't boil while the camera moves.
 // reset = true starts a new sequence (no history), e.g. after toggling the
-// denoiser on or entering live mode. Returns a w*h device image, valid until
-// the call after next.
+// denoiser on or entering live mode. Returns a device image of the render
+// size (buf.w x buf.h), valid until the call after next.
+//
+// upscale = true also upscales 2x (OptiX's TEMPORAL_UPSCALE2X model, the same
+// idea as DLSS Super Resolution): the result is (2 buf.w) x (2 buf.h), so the
+// render can be done at half the display size in each direction (1/4 of the
+// rays). Each model keeps its own history.
 const Vector3D *optix_denoise_temporal(GPUOptixState *state, const GPURenderBuffers &buf,
-                                       const GPUCamera &cam, bool reset);
+                                       const GPUCamera &cam, bool reset, bool upscale = false);
 
 } // namespace CGL
 

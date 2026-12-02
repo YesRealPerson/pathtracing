@@ -107,6 +107,29 @@ struct AccelStructure {
   size_t size = 0;
 };
 
+// A temporal (live mode) denoiser and the buffers it keeps between frames.
+// Each frame also takes the previous frame's output and internal guide layer,
+// so the outputs and guide layers are ping-ponged.
+// scale 1: OPTIX_DENOISER_MODEL_KIND_TEMPORAL_AOV, output = input size.
+// scale 2: OPTIX_DENOISER_MODEL_KIND_TEMPORAL_UPSCALE2X, output 2x the input
+// in each direction. The output, previous output and internal guide layers
+// are at the output size; the color, albedo, normal and flow inputs stay at
+// the input size.
+struct TemporalDenoiser {
+  int scale = 1;
+  OptixDenoiser dn = nullptr;
+  int w = 0, h = 0;                    // input size
+  CUdeviceptr state = 0, scratch = 0;
+  size_t state_size = 0, scratch_size = 0;
+  size_t guide_px = 0;                 // bytes per pixel of an internal guide layer
+  CUdeviceptr guide[2] = {0, 0};       // internal guide layers (output size)
+  Vector3D *out[2] = {nullptr, nullptr}; // denoised outputs (output size)
+  float *flow = nullptr;               // motion vectors, 2 floats per input pixel
+  int cur = 0;                         // index written by the next frame
+  bool have_prev = false;              // out[1 - cur] is a valid previous frame
+  GPUCamera prev_cam;                  // camera of that previous frame
+};
+
 struct GPUOptixState {
   OptixDeviceContext context = nullptr;
   OptixModule module = nullptr;        // our programs (optix_programs.cu)
@@ -142,20 +165,11 @@ struct GPUOptixState {
   Vector3D *dn_color = nullptr, *dn_albedo = nullptr, *dn_normal = nullptr,
            *dn_output = nullptr;
 
-  // Temporal denoiser for live mode (optix_denoise_temporal). Shares the
-  // averaged inputs above. Each frame also takes the previous frame's output
-  // and internal guide layer, so the outputs and guide layers are ping-ponged.
-  OptixDenoiser tdenoiser = nullptr;
-  int tdn_w = 0, tdn_h = 0;
-  CUdeviceptr tdn_state = 0, tdn_scratch = 0;
-  size_t tdn_state_size = 0, tdn_scratch_size = 0;
-  size_t tdn_guide_px = 0;                  // bytes per pixel of an internal guide layer
-  CUdeviceptr tdn_guide[2] = {0, 0};        // internal guide layers
-  Vector3D *tdn_out[2] = {nullptr, nullptr}; // denoised outputs
-  float *tdn_flow = nullptr;                // motion vectors, 2 floats per pixel
-  int tdn_cur = 0;                          // index written by the next frame
-  bool tdn_have_prev = false;               // tdn_out[1 - tdn_cur] is a valid previous frame
-  GPUCamera tdn_prev_cam;                   // camera of that previous frame
+  // Temporal denoisers for live mode (optix_denoise_temporal). Both share the
+  // averaged inputs above. tdn denoises at the render size; udn also
+  // upscales 2x (the DLSS-style path: trace a quarter of the pixels).
+  TemporalDenoiser tdn{1};
+  TemporalDenoiser udn{2};
 };
 
 static void log_callback(unsigned int level, const char *tag, const char *message, void *)
@@ -345,23 +359,23 @@ static void free_denoiser_buffers(GPUOptixState *s)
   s->dn_w = s->dn_h = 0;
 }
 
-static void free_temporal_buffers(GPUOptixState *s)
+static void free_temporal_buffers(TemporalDenoiser &t)
 {
-  cudaFree((void *)s->tdn_state);
-  cudaFree((void *)s->tdn_scratch);
+  cudaFree((void *)t.state);
+  cudaFree((void *)t.scratch);
   for (int i = 0; i < 2; i++)
   {
-    cudaFree((void *)s->tdn_guide[i]);
-    cudaFree(s->tdn_out[i]);
-    s->tdn_guide[i] = 0;
-    s->tdn_out[i] = nullptr;
+    cudaFree((void *)t.guide[i]);
+    cudaFree(t.out[i]);
+    t.guide[i] = 0;
+    t.out[i] = nullptr;
   }
-  cudaFree(s->tdn_flow);
-  s->tdn_state = s->tdn_scratch = 0;
-  s->tdn_state_size = s->tdn_scratch_size = s->tdn_guide_px = 0;
-  s->tdn_flow = nullptr;
-  s->tdn_w = s->tdn_h = 0;
-  s->tdn_have_prev = false;
+  cudaFree(t.flow);
+  t.state = t.scratch = 0;
+  t.state_size = t.scratch_size = t.guide_px = 0;
+  t.flow = nullptr;
+  t.w = t.h = 0;
+  t.have_prev = false;
 }
 
 void optix_destroy(GPUOptixState *s)
@@ -371,9 +385,12 @@ void optix_destroy(GPUOptixState *s)
   free_denoiser_buffers(s);
   if (s->denoiser)
     optixDenoiserDestroy(s->denoiser);
-  free_temporal_buffers(s);
-  if (s->tdenoiser)
-    optixDenoiserDestroy(s->tdenoiser);
+  for (TemporalDenoiser *t : {&s->tdn, &s->udn})
+  {
+    free_temporal_buffers(*t);
+    if (t->dn)
+      optixDenoiserDestroy(t->dn);
+  }
   free_scene(s);
   cudaFree(s->d_params);
   cudaFree((void *)s->d_raygen_record);
@@ -765,44 +782,49 @@ __global__ void motion_vectors(const Vector3D *first_pos, GPUCamera prev, int w,
 }
 
 // Creates the temporal denoiser on first use and (re)allocates its memory
-// for w x h. A size change also drops the history.
-static void ensure_temporal(GPUOptixState *s, int w, int h)
+// for a w x h input. A size change also drops the history.
+static void ensure_temporal(OptixDeviceContext context, TemporalDenoiser &t, int w, int h)
 {
-  if (!s->tdenoiser)
+  if (!t.dn)
   {
     OptixDenoiserOptions options = {};
     options.guideAlbedo = 1;
     options.guideNormal = 1;
-    OPTIX_CHECK(optixDenoiserCreate(s->context, OPTIX_DENOISER_MODEL_KIND_TEMPORAL_AOV,
-                                    &options, &s->tdenoiser));
+    const OptixDenoiserModelKind kind = t.scale == 2
+                                            ? OPTIX_DENOISER_MODEL_KIND_TEMPORAL_UPSCALE2X
+                                            : OPTIX_DENOISER_MODEL_KIND_TEMPORAL_AOV;
+    OPTIX_CHECK(optixDenoiserCreate(context, kind, &options, &t.dn));
   }
-  if (s->tdn_w == w && s->tdn_h == h)
+  if (t.w == w && t.h == h)
     return;
 
-  free_temporal_buffers(s);
+  free_temporal_buffers(t);
+  // Sizes are asked for (and set up) at the input size; for the upscaler the
+  // output-size buffers below are 4x as many pixels
   OptixDenoiserSizes sizes;
-  OPTIX_CHECK(optixDenoiserComputeMemoryResources(s->tdenoiser, w, h, &sizes));
-  s->tdn_state_size = sizes.stateSizeInBytes;
-  s->tdn_scratch_size = sizes.withoutOverlapScratchSizeInBytes;
-  s->tdn_guide_px = sizes.internalGuideLayerPixelSizeInBytes;
-  CUDA_CHECK(cudaMalloc((void **)&s->tdn_state, s->tdn_state_size));
-  CUDA_CHECK(cudaMalloc((void **)&s->tdn_scratch, s->tdn_scratch_size));
+  OPTIX_CHECK(optixDenoiserComputeMemoryResources(t.dn, w, h, &sizes));
+  t.state_size = sizes.stateSizeInBytes;
+  t.scratch_size = sizes.withoutOverlapScratchSizeInBytes;
+  t.guide_px = sizes.internalGuideLayerPixelSizeInBytes;
+  CUDA_CHECK(cudaMalloc((void **)&t.state, t.state_size));
+  CUDA_CHECK(cudaMalloc((void **)&t.scratch, t.scratch_size));
 
-  const size_t pixels = (size_t)w * h;
+  const size_t in_pixels = (size_t)w * h;
+  const size_t out_pixels = in_pixels * t.scale * t.scale;
   for (int i = 0; i < 2; i++)
   {
-    CUDA_CHECK(cudaMalloc((void **)&s->tdn_guide[i], pixels * s->tdn_guide_px));
-    CUDA_CHECK(cudaMemset((void *)s->tdn_guide[i], 0, pixels * s->tdn_guide_px));
-    CUDA_CHECK(cudaMalloc(&s->tdn_out[i], pixels * sizeof(Vector3D)));
+    CUDA_CHECK(cudaMalloc((void **)&t.guide[i], out_pixels * t.guide_px));
+    CUDA_CHECK(cudaMemset((void *)t.guide[i], 0, out_pixels * t.guide_px));
+    CUDA_CHECK(cudaMalloc(&t.out[i], out_pixels * sizeof(Vector3D)));
   }
-  CUDA_CHECK(cudaMalloc(&s->tdn_flow, pixels * 2 * sizeof(float)));
+  CUDA_CHECK(cudaMalloc(&t.flow, in_pixels * 2 * sizeof(float)));
 
-  OPTIX_CHECK(optixDenoiserSetup(s->tdenoiser, 0 /* stream */, w, h, s->tdn_state,
-                                 s->tdn_state_size, s->tdn_scratch, s->tdn_scratch_size));
-  s->tdn_w = w;
-  s->tdn_h = h;
-  s->tdn_cur = 0;
-  s->tdn_have_prev = false;
+  OPTIX_CHECK(optixDenoiserSetup(t.dn, 0 /* stream */, w, h, t.state, t.state_size,
+                                 t.scratch, t.scratch_size));
+  t.w = w;
+  t.h = h;
+  t.cur = 0;
+  t.have_prev = false;
 }
 
 static OptixImage2D guide_layer_of(CUdeviceptr data, size_t px_bytes, int w, int h)
@@ -818,14 +840,16 @@ static OptixImage2D guide_layer_of(CUdeviceptr data, size_t px_bytes, int w, int
 }
 
 const Vector3D *optix_denoise_temporal(GPUOptixState *s, const GPURenderBuffers &buf,
-                                       const GPUCamera &cam, bool reset)
+                                       const GPUCamera &cam, bool reset, bool upscale)
 {
   if (!buf.d_out || !buf.s12 || !buf.albedo || !buf.normal || !buf.first_pos)
     return nullptr;
   const int w = buf.w, h = buf.h, pixels = w * h;
+  TemporalDenoiser &t = upscale ? s->udn : s->tdn;
+  const int ow = w * t.scale, oh = h * t.scale; // output size
   ensure_denoiser(s, w, h); // the averaged input buffers
-  ensure_temporal(s, w, h);
-  const bool use_prev = s->tdn_have_prev && !reset;
+  ensure_temporal(s->context, t, w, h);
+  const bool use_prev = t.have_prev && !reset;
 
   average_for_denoiser<<<(pixels + 255) / 256, 256>>>(buf.d_out, buf.albedo, buf.normal,
                                                       buf.s12, s->dn_color, s->dn_albedo,
@@ -833,47 +857,50 @@ const Vector3D *optix_denoise_temporal(GPUOptixState *s, const GPURenderBuffers 
   CUDA_CHECK(cudaGetLastError());
   if (use_prev)
   {
-    motion_vectors<<<(pixels + 255) / 256, 256>>>(buf.first_pos, s->tdn_prev_cam, w, h,
-                                                  s->tdn_flow);
+    // In input pixels: the flow guide is at the input size
+    motion_vectors<<<(pixels + 255) / 256, 256>>>(buf.first_pos, t.prev_cam, w, h, t.flow);
     CUDA_CHECK(cudaGetLastError());
   }
   else
   {
-    CUDA_CHECK(cudaMemset(s->tdn_flow, 0, (size_t)pixels * 2 * sizeof(float)));
+    CUDA_CHECK(cudaMemset(t.flow, 0, (size_t)pixels * 2 * sizeof(float)));
   }
 
-  const int cur = s->tdn_cur, prev = 1 - cur;
+  const int cur = t.cur, prev = 1 - cur;
   OptixDenoiserLayer layer = {};
   layer.input = image_of(s->dn_color, w, h);
-  layer.output = image_of(s->tdn_out[cur], w, h);
+  layer.output = image_of(t.out[cur], ow, oh);
   // First frame of a sequence: there is no previous output, so OptiX wants
-  // the input in its place
-  layer.previousOutput = use_prev ? image_of(s->tdn_out[prev], w, h) : layer.input;
+  // the input in its place. The upscaler can't take that (wrong size); its
+  // previous layers are ignored anyway (temporalModeUsePreviousLayers = 0),
+  // so it gets the other, not yet valid, output buffer.
+  layer.previousOutput = (use_prev || t.scale != 1) ? image_of(t.out[prev], ow, oh)
+                                                     : layer.input;
   layer.type = OPTIX_DENOISER_AOV_TYPE_BEAUTY;
 
   OptixDenoiserGuideLayer guides = {};
   guides.albedo = image_of(s->dn_albedo, w, h);
   guides.normal = image_of(s->dn_normal, w, h);
   guides.flow = {};
-  guides.flow.data = (CUdeviceptr)s->tdn_flow;
+  guides.flow.data = (CUdeviceptr)t.flow;
   guides.flow.width = w;
   guides.flow.height = h;
   guides.flow.pixelStrideInBytes = 2 * sizeof(float);
   guides.flow.rowStrideInBytes = w * 2 * sizeof(float);
   guides.flow.format = OPTIX_PIXEL_FORMAT_FLOAT2;
-  guides.previousOutputInternalGuideLayer = guide_layer_of(s->tdn_guide[prev], s->tdn_guide_px, w, h);
-  guides.outputInternalGuideLayer = guide_layer_of(s->tdn_guide[cur], s->tdn_guide_px, w, h);
+  guides.previousOutputInternalGuideLayer = guide_layer_of(t.guide[prev], t.guide_px, ow, oh);
+  guides.outputInternalGuideLayer = guide_layer_of(t.guide[cur], t.guide_px, ow, oh);
 
   OptixDenoiserParams params = {};
   params.temporalModeUsePreviousLayers = use_prev ? 1 : 0;
-  OPTIX_CHECK(optixDenoiserInvoke(s->tdenoiser, 0 /* stream */, &params, s->tdn_state,
-                                  s->tdn_state_size, &guides, &layer, 1 /* layers */,
-                                  0, 0, s->tdn_scratch, s->tdn_scratch_size));
+  OPTIX_CHECK(optixDenoiserInvoke(t.dn, 0 /* stream */, &params, t.state, t.state_size,
+                                  &guides, &layer, 1 /* layers */, 0, 0, t.scratch,
+                                  t.scratch_size));
 
-  s->tdn_prev_cam = cam;
-  s->tdn_have_prev = true;
-  s->tdn_cur = prev;
-  return s->tdn_out[cur];
+  t.prev_cam = cam;
+  t.have_prev = true;
+  t.cur = prev;
+  return t.out[cur];
 }
 
 void optix_denoise(GPUOptixState *s, const GPURenderBuffers &buf, Vector3D *host_out)

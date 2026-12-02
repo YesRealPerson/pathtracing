@@ -125,6 +125,13 @@ public:
    */
   void set_denoise(bool on) { denoise = on; }
 
+  /**
+   * Live mode 2x upscaling (-U, U key): while the denoiser is on, trace at
+   * half the window size in each direction and let OptiX's temporal upscaling
+   * denoiser fill in the rest (the DLSS Super Resolution idea).
+   */
+  void set_upscale(bool on) { upscale = on; }
+
   /** Constant sky radiance for rays that leave the scene (-K, GPU only). */
   void set_sky(const Vector3D &s) { sky = s; }
 
@@ -193,6 +200,8 @@ public:
   /** Live mode: toggle the firefly clamp / the fixed random sequence. */
   void toggle_live_clamp();
   void toggle_live_fixed_seed();
+  /** Turn live mode's 2x upscaling on / off (see set_upscale). */
+  void toggle_upscale();
 
   void render_to_file(std::string filename, size_t x, size_t y, size_t dx, size_t dy);
 
@@ -282,6 +291,7 @@ public:
   std::thread gpu_thread;        ///< runs raytrace_gpu(); joined by stop()
   GPUOptixState* optix = nullptr; ///< owned; created by set_gpu_scene (UNREVIEWED CLAUDE CODE)
   bool denoise = false;           ///< -D: show / save the OptiX-denoised image
+  bool upscale = false;           ///< -U: live mode renders at half size, upscaled 2x
   Vector3D sky;                   ///< -K: constant sky radiance (0 = black)
 
   // Live mode //

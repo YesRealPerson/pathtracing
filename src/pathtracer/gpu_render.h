@@ -28,6 +28,10 @@ struct GPURenderBuffers {
   // Display image written by render_tonemap: one packed 8-bit RGBA pixel per
   // entry, same layout as ImageBuffer::data
   unsigned int *rgba = nullptr;
+  // Display image for render_tonemap_image, when the display size differs
+  // from the render size (live mode's 2x upscaling). Grown on demand.
+  unsigned int *display_rgba = nullptr;
+  size_t display_px = 0;
   int w = 0, h = 0;
 };
 
@@ -61,6 +65,17 @@ void render_readback(const GPURenderBuffers &buf, Vector3D *host_out);
 // otherwise buf's accumulator divided by each pixel's sample count.
 void render_tonemap(GPURenderBuffers &buf, const Vector3D *linear,
                     const GPUToneMap &tm, unsigned int *host_out);
+
+// Same, for an averaged device image that isn't the render size: tone maps
+// the top-left w x h pixels of `linear`, whose rows are src_w pixels long
+// (e.g. live mode's 2x upscaled image, which is 1 pixel wider / taller than
+// the window when the window size is odd), into host_out (w*h entries).
+void render_tonemap_image(GPURenderBuffers &buf, const Vector3D *linear, int src_w,
+                          int w, int h, const GPUToneMap &tm, unsigned int *host_out);
+
+// Copies the top-left w x h pixels of a device image whose rows are src_w
+// pixels long to host_out (w*h entries).
+void copy_image_to_host(const Vector3D *dev, int src_w, int w, int h, Vector3D *host_out);
 
 } // namespace CGL
 

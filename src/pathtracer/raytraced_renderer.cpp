@@ -391,8 +391,10 @@ void RaytracedRenderer::start_live() {
           "[PathTracer] Live mode (denoiser %s). WASD move, Q/E down/up, Shift faster,\n"
           "             left-drag look, scroll = speed, Space = reset view,\n"
           "             G = toggle denoiser, R = full render from here, F = leave live mode\n"
-          "             C = firefly clamp (%s), V = fixed random sequence (%s)\n",
-          denoise ? "on" : "off", live_clamp ? "on" : "off", live_fixed_seed ? "on" : "off");
+          "             C = firefly clamp (%s), V = fixed random sequence (%s),\n"
+          "             U = 2x upscaling with the denoiser (%s)\n",
+          denoise ? "on" : "off", live_clamp ? "on" : "off", live_fixed_seed ? "on" : "off",
+          upscale ? "on" : "off");
   fflush(stdout);
 }
 
@@ -401,7 +403,14 @@ void RaytracedRenderer::stop_live() {
   // Keep the last image on screen as a finished render (DONE): copy the HDR
   // image to sampleBuffer so the exposure / tone keys work on it like on any
   // finished render, and S can save it.
-  if (denoise)
+  const int w = (int)frameBuffer.w, h = (int)frameBuffer.h;
+  if (gpu_buffers.w != w || gpu_buffers.h != h) {
+    // Traced at half size (2x upscaling): upscale the last samples once more
+    // (same camera, so it's the image on screen, settled a little further)
+    const Vector3D *up = optix_denoise_temporal(optix, gpu_buffers, camera->to_gpu(),
+                                                live_dn_reset, true);
+    copy_image_to_host(up, 2 * gpu_buffers.w, w, h, pt->sampleBuffer.data.data());
+  } else if (denoise)
     optix_denoise(optix, gpu_buffers, pt->sampleBuffer.data.data());
   else
     render_readback(gpu_buffers, pt->sampleBuffer.data.data());
@@ -432,15 +441,33 @@ void RaytracedRenderer::toggle_live_fixed_seed() {
   fflush(stdout);
 }
 
+void RaytracedRenderer::toggle_upscale() {
+  upscale = !upscale;
+  live_show = true;
+  live_dn_reset = true; // the other model's history (if any) is stale
+  fprintf(stdout, "\n[Live] 2x upscaling %s%s\n", upscale ? "on" : "off",
+          upscale && !denoise ? " (needs the denoiser: press G)" : "");
+  fflush(stdout);
+}
+
 void RaytracedRenderer::live_frame() {
   const int w = (int)frameBuffer.w, h = (int)frameBuffer.h;
   if (w <= 0 || h <= 0) return;
 
-  // Camera moved (or first frame): start accumulating from zero. With the
-  // fixed random sequence, the RNG restarts too, so every frame after a move
-  // draws the same random numbers and the noise doesn't flicker.
-  if (live_reset) {
-    render_init(gpu_buffers, w, h, live_fixed_seed); // zeroes; (re)allocates on a size change
+  // 2x upscaling (only with the denoiser, which does the upscaling): trace
+  // at half the window size in each direction, rounded up, so 1/4 of the
+  // rays. The upscaled image is the window size, or 1 pixel bigger.
+  const bool up = upscale && denoise;
+  const int rw = up ? (w + 1) / 2 : w, rh = up ? (h + 1) / 2 : h;
+
+  // Camera moved (or first frame, or the render size changed): start
+  // accumulating from zero. With the fixed random sequence, the RNG restarts
+  // too, so every frame after a move draws the same random numbers and the
+  // noise doesn't flicker.
+  if (live_reset || gpu_buffers.w != rw || gpu_buffers.h != rh) {
+    if (gpu_buffers.w != rw || gpu_buffers.h != rh)
+      live_ms_per_spp = 0.0; // was measured at the other size
+    render_init(gpu_buffers, rw, rh, live_fixed_seed); // zeroes; (re)allocates on a size change
     live_spp = 0;
     live_reset = false;
   }
@@ -478,14 +505,17 @@ void RaytracedRenderer::live_frame() {
     // camera motion), so the low-sample frames while moving don't boil
     const Vector3D *linear = nullptr;
     if (denoise) {
-      linear = optix_denoise_temporal(optix, gpu_buffers, camera->to_gpu(), live_dn_reset);
+      linear = optix_denoise_temporal(optix, gpu_buffers, camera->to_gpu(), live_dn_reset, up);
       live_dn_reset = false;
     }
     GPUToneMap tm;
     tm.scale = pt->exposure;
     tm.filmic = pt->filmic;
     tm.white = pt->white;
-    render_tonemap(gpu_buffers, linear, tm, frameBuffer.data.data());
+    if (up) // upscaled image: (2 rw) x (2 rh), shown cropped to the window
+      render_tonemap_image(gpu_buffers, linear, 2 * rw, w, h, tm, frameBuffer.data.data());
+    else
+      render_tonemap(gpu_buffers, linear, tm, frameBuffer.data.data());
     live_show = false;
   }
 
@@ -496,8 +526,9 @@ void RaytracedRenderer::live_frame() {
   double since = std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                                live_stats_timer).count();
   if (since >= 0.5) {
-    fprintf(stdout, "\r[Live] %5.1f fps | %4d spp | %.2f ms per spp     ",
-            live_stats_frames / since, live_spp, live_ms_per_spp);
+    fprintf(stdout, "\r[Live] %5.1f fps | %4d spp | %.2f ms per spp | %dx%d%s     ",
+            live_stats_frames / since, live_spp, live_ms_per_spp, rw, rh,
+            up ? " -> 2x" : "");
     fflush(stdout);
     live_stats_frames = 0;
     live_stats_timer = std::chrono::steady_clock::now();

@@ -79,6 +79,10 @@ namespace CGL
     if (buf.rgba)
       CUDA_CALL(cudaFree(buf.rgba));
     buf.rgba = nullptr;
+    if (buf.display_rgba)
+      CUDA_CALL(cudaFree(buf.display_rgba));
+    buf.display_rgba = nullptr;
+    buf.display_px = 0;
     buf.w = buf.h = 0;
   }
 
@@ -167,22 +171,26 @@ namespace CGL
     return (0.f < g) ? g : 0.f; // std::max(0, g)
   }
 
+  // One thread per output pixel i of a w x h image. The source pixel is at
+  // the same (x, y) in an image whose rows are src_w pixels long (src_w = w
+  // unless tone mapping part of a bigger image).
   __global__ void tonemap_kernel(const Vector3D *accum, const Vector3D *s12,
-                                 const Vector3D *linear, GPUToneMap tm,
+                                 const Vector3D *linear, int src_w, int w, GPUToneMap tm,
                                  unsigned int *rgba, int pixels)
   {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= pixels)
       return;
+    int src = (i / w) * src_w + i % w;
 
     // Pixel value: already averaged, or the sum / this pixel's sample count
     Vector3D s;
     if (linear)
-      s = linear[i];
+      s = linear[src];
     else
     {
-      float n = s12[i].z;
-      s = n > 0.f ? accum[i] * (1.f / n) : Vector3D(0.f);
+      float n = s12[src].z;
+      s = n > 0.f ? accum[src] * (1.f / n) : Vector3D(0.f);
     }
 
     // Exposure: sqrt(2^level) with level = 1, times the -x multiplier
@@ -218,13 +226,44 @@ namespace CGL
     if (!buf.d_out || !buf.s12 || !buf.rgba)
       return;
     int pixels = buf.w * buf.h;
-    tonemap_kernel<<<(pixels + 255) / 256, 256>>>(buf.d_out, buf.s12, linear, tm,
-                                                  buf.rgba, pixels);
+    tonemap_kernel<<<(pixels + 255) / 256, 256>>>(buf.d_out, buf.s12, linear, buf.w, buf.w,
+                                                  tm, buf.rgba, pixels);
     CUDA_CALL(cudaGetLastError());
     // Only the finished 8-bit image crosses to the CPU (4 bytes per pixel,
     // instead of 2 x 12 bytes for the accumulator + sample counts)
     CUDA_CALL(cudaMemcpy(host_out, buf.rgba, (size_t)pixels * sizeof(unsigned int),
                          cudaMemcpyDeviceToHost));
+  }
+
+  void render_tonemap_image(GPURenderBuffers &buf, const Vector3D *linear, int src_w,
+                            int w, int h, const GPUToneMap &tm, unsigned int *host_out)
+  {
+    if (!linear || w <= 0 || h <= 0)
+      return;
+    size_t pixels = (size_t)w * h;
+    if (buf.display_px < pixels)
+    {
+      if (buf.display_rgba)
+        CUDA_CALL(cudaFree(buf.display_rgba));
+      CUDA_CALL(cudaMalloc(&buf.display_rgba, pixels * sizeof(unsigned int)));
+      buf.display_px = pixels;
+    }
+    tonemap_kernel<<<(unsigned)((pixels + 255) / 256), 256>>>(nullptr, nullptr, linear, src_w,
+                                                              w, tm, buf.display_rgba,
+                                                              (int)pixels);
+    CUDA_CALL(cudaGetLastError());
+    CUDA_CALL(cudaMemcpy(host_out, buf.display_rgba, pixels * sizeof(unsigned int),
+                         cudaMemcpyDeviceToHost));
+  }
+
+  void copy_image_to_host(const Vector3D *dev, int src_w, int w, int h, Vector3D *host_out)
+  {
+    if (!dev || w <= 0 || h <= 0)
+      return;
+    // 2D copy: each of the h rows is w pixels, read from rows src_w apart
+    CUDA_CALL(cudaMemcpy2D(host_out, (size_t)w * sizeof(Vector3D), dev,
+                           (size_t)src_w * sizeof(Vector3D), (size_t)w * sizeof(Vector3D), h,
+                           cudaMemcpyDeviceToHost));
   }
 
 } // namespace CGL
