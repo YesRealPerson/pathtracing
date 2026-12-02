@@ -1,0 +1,173 @@
+# AI Iteration beyond base path tracing
+
+We effectively made all of homework 3's functionality for .dae files by hand.
+However, we wanted to expand to get to real time(ish) ray tracing in a scene.
+For this we wanted more complex scenes, glTF files; and faster rendering, replacing our handwritten implementation with NVIDIA's OptiX (which should be much more optimized for our hardware).
+
+Below is a Claude summary of the primary changes.
+
+1. **OptiX** replaces our CUDA BVH build and scene intersection.
+2. **glTF (`.glb` / `.gltf`)** scenes load next to COLLADA, with textures,
+   alpha cut-outs and physical light units.
+
+On top of those: an AI denoiser, GPU tone mapping, an interactive fly-through
+mode ("live mode"), and a constant sky.
+
+For usage, see [HOTKEYS.md](HOTKEYS.md) (all keys and command line options).
+For glTF loader internals, see [src/scene/gltf/README.md](src/scene/gltf/README.md).
+
+## Commits
+
+| Commit | Author | What |
+|---|---|---|
+| `66cfa30` "lmao" | CONnor9029 | OptiX backend: CUDA BVH and intersection replaced |
+| `584c481` | spark | Adaptive sampling + Russian roulette, ported to the OptiX path (NOTE: here as a result of merge conflicts, oops) |
+| `fc96d54` | YesRealPerson / Claude | glTF loader, textures, alpha, area lights, exposure / filmic / highlight controls |
+| `6aa433b` | YesRealPerson | README |
+| `7ace556` "+Optix" | spark | Alpha cut-outs under OptiX (any-hit program) |
+| `ed8b6e9` | CONnor9029 / Claude | OptiX AI denoiser (`-D`) |
+| `6019076` | CONnor9029 / Claude | Tone mapping on the GPU |
+| `d1cea3c` "lmao" | CONnor9029 | Live mode: WASD fly camera, mouse look |
+| `ed9524d` | merge | OptiX branch merged into `glb-solution` (kept the OptiX version of adaptive + RR) |
+| `26a5ff1` | Claude | Temporal denoiser for live mode; HOTKEYS.md options |
+| `de62172` | Claude | Live-mode firefly clamp, fixed random sequence, constant sky `-K` |
+
+`8ce8795` and `584c481` are the same change: the first is written against the
+old CUDA kernel, the second against OptiX. Only the OptiX version is still in
+the code.
+
+---
+
+## 1. OptiX replaces the CUDA BVH and intersection
+
+**Before:** `gpu_scene.cu` built a BVH on the CPU, uploaded the nodes, and
+`render_kernel` in `gpu_render.cu` walked it with our own ray-box and
+ray-triangle tests.
+
+**Now:** OptiX builds the BVH and traverses it. Triangles are tested on the
+GPU's RT cores.
+
+**Files:**
+- [gpu_optix.cu](src/pathtracer/gpu_optix.cu) / [gpu_optix.h](src/pathtracer/gpu_optix.h): host side. It creates the context, compiles the pipeline, builds the acceleration structures, launches, and runs the denoiser.
+- [optix_programs.cu](src/pathtracer/optix_programs.cu): device programs.
+  - `__raygen__render`: one per pixel; replaces `render_kernel`.
+  - `__closesthit__radiance`: reports which primitive was hit, `t`, and the barycentrics.
+  - `__anyhit__alpha`: alpha cut-outs.
+  - `__miss__radiance` / `__miss__shadow`: rays that hit nothing.
+- [gpu_optix_params.h](src/pathtracer/gpu_optix_params.h): launch parameters (buffers, camera, scene) shared by host and device.
+- [gpu_pathtrace.cuh](src/pathtracer/gpu_pathtrace.cuh): **the path tracing code itself**: camera rays, light sampling, BSDF sampling, `bounce`, `trace_pixel`. It moved out of `gpu_render.cu`. It's templated on a `Tracer`, so the hit-finding method can be swapped.
+
+**How the acceleration structures are set up:**
+- **GAS** ("geometry acceleration structure"): OptiX's BVH over one kind of geometry. There's one over all triangles and one over all spheres.
+- **IAS** ("instance acceleration structure"): a small top level with those two as children. Every ray traces this.
+- Everything is rebuilt on each scene upload (`optix_build_accel`), and the GASes are compacted afterwards.
+- Opaque triangles are flagged `DISABLE_ANYHIT`, so they cost nothing extra. Triangles whose material uses alpha get a second hit record that runs `__anyhit__alpha`.
+
+**Build:**
+- OptiX is header-only at build time; the runtime ships inside the NVIDIA driver. CMake downloads the `optix-dev` v9.0.0 headers unless `OPTIX_ROOT` points at an installed SDK.
+- `optix_programs.cu` is compiled to OptiX-IR, not into the exe. [cmake/embed_file.cmake](cmake/embed_file.cmake) embeds those bytes as a C array, and OptiX compiles them for the actual GPU when the program starts.
+- Needs CMake ≥ 3.27, for `CUDA_OPTIX_COMPILATION`.
+
+**What's gone:** our BVH builder and traversal (`gpu_scene.cu`, `gpu_intersect.cuh`) and `render_kernel`. `gpu_intersect.cuh` now only holds `GPURay` / `GPUIntersect` and the hit helpers. GPU primitives are uploaded in scene order, because OptiX does its own reordering.
+
+## 2. Adaptive sampling and Russian roulette (kept through the port)
+
+The behaviour is the same as `8ce8795`, in new places:
+
+- **Russian roulette** is in `trace_pixel` ([gpu_pathtrace.cuh](src/pathtracer/gpu_pathtrace.cuh)). From the third bounce on, a path stops with probability 0.35; if it continues, its throughput is divided by 0.65.
+- **Adaptive sampling** is in `__raygen__render`. It tracks the running sums (s1, s2, n) of each pixel's illuminance in `GPURenderBuffers::s12`. Every `samples_per_batch` samples it checks the 95% confidence interval and sets `converge[pixel]` once that's within `maxTolerance × mean`. Converged pixels return immediately.
+- **New:** a pixel whose samples are all black so far no longer passes the test as `0 ≤ 0`. Instead it uses the "rule of three": stop once `n × tolerance ≥ 3`. Truly black pixels still stop early, but unlucky ones (thin geometry) keep sampling.
+- Every consumer of the accumulator divides each pixel by **its own** sample count (`s12.z`): readback, tone mapping and the denoiser.
+
+## 3. glTF scenes
+
+The full write-up is in [src/scene/gltf/README.md](src/scene/gltf/README.md). The short version:
+
+- **Loader:** [gltf_loader.cpp](src/scene/gltf/gltf_loader.cpp) uses [cgltf](src/scene/gltf/cgltf.h) and [stb_image](src/scene/gltf/stb_image.h), both vendored and unmodified. It fills the same `Collada::SceneInfo` the COLLADA parser does, so the rest of the app doesn't care about the format. `main.cpp` picks the loader by file extension, and the launcher GUI accepts `.dae`, `.glb` and `.gltf`.
+- **Meshes** skip the half-edge mesh. `HalfedgeMesh::build()` calls `exit(1)` on non-manifold input, which real scenes almost always contain. New types handle them instead:
+  - `TriMeshInfo` (`collada/trimesh_info.h`)
+  - `GLScene::TriMesh` (`gl_scene/tri_mesh.*`): render-only preview.
+  - `SceneObjects::MeshData`: shared through a `shared_ptr` between the preview mesh and the path tracer mesh, so the vertices exist once on the host.
+- **Textures:**
+  - Base color and emissive textures, with `KHR_texture_transform`, decoded in parallel. Only images that are actually used get decoded.
+  - On the GPU they're one flat array of RGBA8 texels plus a per-texture table. Sampling is bilinear, with sRGB decoded through a table and repeat / clamp / mirror wrapping. There are no mipmaps.
+  - Defined in [src/scene/texture.h](src/scene/texture.h).
+- **Materials:** glTF materials map to diffuse, emission, mirror or glass. **Only diffuse and emission work on the GPU; mirror and glass render black.** A material that emits and also has textures (screens, signs) is a diffuse surface that also emits, and its emission counts when a bounce ray hits it (`emit_indirect`). COLLADA emitters don't do that, because the CS184 scenes already put an area light on top of their emissive quads.
+- **Alpha:** `alphaMode` MASK (cutoff) and BLEND (stochastic: skipped with probability 1 − alpha) are tested during traversal, so decals are see-through for camera, bounce and shadow rays alike. The random number is a hash of the ray and the triangle, so the closest-hit and shadow queries for one ray agree.
+- **Camera:** the file's first perspective camera is used, and its field of view is kept at any `-r` or window size.
+- **⚠ Out of date:** the glTF README's "Memory optimization" section (16-byte indexed triangles, our BVH builder) describes the code from before OptiX. The current `GPUPrimitive` stores each triangle's three positions, normals and UVs inline, and OptiX builds the BVH.
+
+## 4. Lights
+
+- **glTF light units:** intensities are photometric (candela for point and spot, lux for sun). The loader divides by 683 lm/W, the same conversion Blender uses. The commit message reports a match with Cycles to within 1%.
+- **Falloff:** glTF point and spot lights fall off as 1/d², faded to zero at the light's `range`. COLLADA lights keep the old no-falloff behaviour (`inverse_square` is off by default).
+- **Spot lights** are now implemented on CPU and GPU, with a smooth falloff between the inner and outer cone. Before, they were stubs.
+- **Area lights from glTF:** glTF can't store area lights. The Blender bake script writes them into the scene's `extras` as `pt_area_lights`, and the loader turns them into the existing area lights.
+- **Constant sky, `-K r g b`** (GPU, default black): rays that leave the scene return `throughput × sky`. It's only reached by BSDF sampling, never light-sampled. Sponza looks right with `-K 0.20 0.26 0.36`.
+- Environment maps (`-e`) still only work on the CPU path.
+
+## 5. Denoising
+
+- **`-D`, single frame:** OptiX's AOV denoiser, guided by first-hit **albedo** and world-space **normal**. Those are summed per sample in `GPURenderBuffers::albedo` / `normal`, like the color. Before denoising, each pixel is averaged by its own sample count, and the normal is renormalized. The commit message reports about 5 ms per call at 1080p.
+- **Live mode, temporal:** OptiX's `TEMPORAL_AOV` model. Each frame it also takes the previous frame's output, plus per-pixel **motion vectors**. Those come from each pixel's first-hit position (`GPURenderBuffers::first_pos`), projected into the previous frame's camera (the `motion_vectors` kernel). The outputs and the internal guide layers alternate between two buffers. The history is cleared when you enter live mode or turn the denoiser back on.
+- Full renders and the image kept when leaving live mode still use the single-frame denoiser.
+
+## 6. Display: exposure, tone curve, GPU tone mapping
+
+- **Display-only controls**, which apply without re-rendering:
+  - `-x <stops>` / `X`, `Z`: exposure.
+  - `-T` / `T`: filmic (ACES) tone curve.
+  - `-W <white>` / `N`, `M`: highlight compression. Extended Reinhard on luminance, so colored highlights keep their hue.
+- **GPU tone mapping** (`render_tonemap`): averaging, exposure, highlight compression, ACES, gamma and RGBA packing all run in one kernel. Only the 8-bit image is copied to the CPU, 4 bytes per pixel instead of 24. The commit message reports a 1 spp 1080p frame going from 44 ms to 6.4 ms, and output matching the CPU path to within 1/255.
+- `PT_DEBUG_ALBEDO=1` (environment variable): shows base color at the first hit, with no lighting.
+
+## 7. Live mode (interactive fly-through)
+
+Press `F` in Render mode. The keys are in [HOTKEYS.md](HOTKEYS.md).
+
+- It runs on the GUI thread, one `live_frame()` per displayed frame, with no worker thread. That lets the camera move between frames without locking.
+- Each frame traces as many samples as fit in an **8 ms budget**, adding to the same accumulator. It stops at `-s` samples per pixel.
+- Any camera move restarts accumulation from zero.
+- Movement:
+  - `Camera::fly`: WASD, Q/E, Shift for 4× speed, scroll to change speed.
+  - `Camera::look_by`: left drag turns the camera in place (first-person, not orbiting).
+- `R` starts a full render from the current view. `F` leaves live mode and keeps the last image as a finished render, so `S` saves it.
+- **Noise controls**, both on by default:
+  - `C`, **firefly clamp**: each sample's luminance is capped at 8× the current exposure's white point (biased; live mode only).
+  - `V`, **fixed random sequence**: the random number generator is reseeded after every move, so noise stays put on screen instead of flickering.
+  - `G`: denoiser on / off.
+
+## 8. Command line additions
+
+| Option | |
+|---|---|
+| `-D` | OptiX denoiser |
+| `-K <r> <g> <b>` | constant sky radiance |
+| `-x <stops>`, `-T`, `-W <white>` | exposure, filmic, highlight compression |
+| scene path | `.glb` / `.gltf` accepted |
+
+`-a <batch> <tol>` (adaptive sampling) predates `8ce8795`, but it matters more now. A full list is in [HOTKEYS.md](HOTKEYS.md#command-line-options).
+
+## 9. Bug fixes along the way (affect all scenes)
+
+- **Double-sided surfaces:** shading and geometric normals are flipped toward the incoming ray. Bounce and shadow rays start along the geometric normal, and directions below the real surface are rejected. This fixed missing light on back faces and light leaking through thin walls.
+- **NaN / black pixels:** `curand_uniform` can return exactly 1.0, which gives a cosine sample with pdf 0. Those paths now stop.
+- **Adaptive sampling stuck at black:** fixed with the rule of three (section 2).
+- **Hotkeys:** a crash on an empty BVH selection stack and the progress display timer were fixed.
+- According to the glTF README, COLLADA output is unchanged: `CBbunny.dae` matches the old render to within 0.05/255 on average.
+
+---
+
+## Gotchas and known limitations
+
+- **The GPU is diffuse and emission only.** Mirror and glass materials render black on the GPU, and the CPU-only options (`-t`, `-H`) don't affect GPU renders.
+- **`tools/` is in `.gitignore`.** The Blender scripts the glTF README refers to (`blender_bake_for_gltf.py`, `make_test_gltf.py`, `blender_glb_*.py`) exist only on the machine that wrote them. Commit them if other people need them.
+- **Large assets are gitignored:**
+  - `glb/large/` (Sponza, `marathon_menu.glb`, baked Dominion) and `blend/` aren't in the repo.
+  - Sponza's lights all had intensity 0 in the file; they were given non-zero values locally.
+  - Sponza also needs its `.bin` and `textures/` next to `sponza.gltf`.
+- **Baking huge `.blend` files:** use `--scale 0.25` or lower. At full scale Dominion (169 atlases, most of them 8192²) ran out of RAM, and the result wouldn't have fit in GPU memory anyway.
+- **Instancing is flattened:** each instance gets its own copy of its triangles on the GPU.
+- **Emissive triangles aren't light-sampled.** They're only found by bounce rays, so small emitters are noisy.
+- **Russian roulette** uses a fixed 0.35 termination chance, not one based on the path's throughput.
+- The temporal denoiser, clamp and fixed sequence compile and are wired in, but haven't been tuned on real scenes yet.
