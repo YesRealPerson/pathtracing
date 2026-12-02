@@ -73,6 +73,9 @@ namespace CGL
     buf.converge = nullptr;
     buf.albedo = nullptr;
     buf.normal = nullptr;
+    if (buf.first_pos)
+      CUDA_CALL(cudaFree(buf.first_pos));
+    buf.first_pos = nullptr;
     if (buf.rgba)
       CUDA_CALL(cudaFree(buf.rgba));
     buf.rgba = nullptr;
@@ -108,6 +111,8 @@ namespace CGL
     CUDA_CALL(cudaMemset(buf.albedo, 0, pixels * sizeof(Vector3D)));
     CUDA_CALL(cudaMalloc(&buf.normal, pixels * sizeof(Vector3D)));
     CUDA_CALL(cudaMemset(buf.normal, 0, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMalloc(&buf.first_pos, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMemset(buf.first_pos, 0, pixels * sizeof(Vector3D)));
     CUDA_CALL(cudaMalloc(&buf.rgba, pixels * sizeof(unsigned int)));
     buf.w = w;
     buf.h = h;

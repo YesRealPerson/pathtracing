@@ -280,6 +280,7 @@ public:
   // Live mode //
   bool live_reset = true;         ///< camera moved: restart accumulation next frame
   bool live_show = true;          ///< frameBuffer needs a re-tone-map
+  bool live_dn_reset = true;      ///< temporal denoiser: start a new sequence (no history)
   int live_spp = 0;               ///< samples per pixel since the camera last moved
   double live_ms_per_spp = 0.0;   ///< smoothed tracing cost of one sample per pixel
   int live_stats_frames = 0;      ///< frames since the last status line

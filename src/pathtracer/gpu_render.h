@@ -21,6 +21,10 @@ struct GPURenderBuffers {
   // the shading normal of the surface each camera ray hit first
   Vector3D *albedo = nullptr;
   Vector3D *normal = nullptr;
+  // World-space point the latest camera ray hit first (far along the ray on a
+  // miss). Overwritten, not summed. Live mode reprojects it into the previous
+  // frame's camera to get motion vectors for the temporal denoiser.
+  Vector3D *first_pos = nullptr;
   // Display image written by render_tonemap: one packed 8-bit RGBA pixel per
   // entry, same layout as ImageBuffer::data
   unsigned int *rgba = nullptr;

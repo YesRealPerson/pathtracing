@@ -36,6 +36,15 @@ void optix_denoise(GPUOptixState *state, const GPURenderBuffers &buf, Vector3D *
 // Returns nullptr if buf isn't set up.
 const Vector3D *optix_denoise_device(GPUOptixState *state, const GPURenderBuffers &buf);
 
+// Temporally stable version for live mode: also uses the previous call's
+// output, warped by motion vectors computed from the camera change (cam is
+// this frame's camera), so the result doesn't boil while the camera moves.
+// reset = true starts a new sequence (no history), e.g. after toggling the
+// denoiser on or entering live mode. Returns a w*h device image, valid until
+// the call after next.
+const Vector3D *optix_denoise_temporal(GPUOptixState *state, const GPURenderBuffers &buf,
+                                       const GPUCamera &cam, bool reset);
+
 } // namespace CGL
 
 #endif // CGL_GPU_OPTIX_H

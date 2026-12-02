@@ -377,6 +377,7 @@ void RaytracedRenderer::start_live() {
   pt->set_frame_size(frameBuffer.w, frameBuffer.h); // sampleBuffer, for stop_live
   live_reset = true;
   live_show = true;
+  live_dn_reset = true;
   live_ms_per_spp = 0.0;
   live_stats_frames = 0;
   live_stats_timer = std::chrono::steady_clock::now();
@@ -406,6 +407,7 @@ void RaytracedRenderer::stop_live() {
 void RaytracedRenderer::toggle_denoise() {
   denoise = !denoise;
   live_show = true;
+  live_dn_reset = true; // the history (if any) is from before it was turned off
   fprintf(stdout, "\n[PathTracer] Denoiser %s\n", denoise ? "on" : "off");
   fflush(stdout);
 }
@@ -446,7 +448,13 @@ void RaytracedRenderer::live_frame() {
 
   // New samples or new tone settings: refresh the displayed image
   if (live_show) {
-    const Vector3D *linear = denoise ? optix_denoise_device(optix, gpu_buffers) : nullptr;
+    // Temporal denoiser: blends in the previous frame's result (warped by the
+    // camera motion), so the low-sample frames while moving don't boil
+    const Vector3D *linear = nullptr;
+    if (denoise) {
+      linear = optix_denoise_temporal(optix, gpu_buffers, camera->to_gpu(), live_dn_reset);
+      live_dn_reset = false;
+    }
     GPUToneMap tm;
     tm.scale = pt->exposure;
     tm.filmic = pt->filmic;

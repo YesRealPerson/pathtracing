@@ -1,8 +1,18 @@
 # Path tracer hotkeys
 
+Example: Cornell box bunny at 1280×720 with the OptiX denoiser (`-D`), the
+filmic tone curve and adaptive sampling:
+
+```
+./build/pathtracer.exe -r 1280 720 -s 1024 -a 64 0.05 -l 1 -m 5 -D -T ./glb/CBbunny.glb
+```
+
+All options are listed under [Command line options](#command-line-options).
+
 Letter keys are not case-sensitive, except `C` (cell render), which needs a
 capital. The program has three modes. It starts in **Edit** mode. Press `R`
-to render and `V` to view the BVH.
+to render and `V` to view the BVH. In Render mode, `F` starts **Live** mode
+(fly around with WASD, GPU only).
 
 ## Edit mode (mesh preview)
 
@@ -37,6 +47,7 @@ start again. Display settings apply right away, without re-rendering.
 | `T` | Toggle filmic (ACES) tone curve | display only |
 | `N` / `M` | Highlights: compress more / less (white point ÷2 / ×2; first `N` turns it on at 16, `M` past 64 turns it off) | display only |
 | `R` | Re-render | |
+| `F` | Live mode: fly around with WASD (see below) | |
 | `S` | Save screenshot | |
 | `D` | Dump camera settings to `<scene>_cam_settings.txt` | |
 | `E` | Back to Edit mode | |
@@ -52,6 +63,24 @@ brightness, not on each channel, so bright colored light keeps its hue. Lower
 `W` means stronger compression.
 Exposure prints its new value as stops in the console.
 
+## Live mode (fly camera, GPU only)
+
+Press `F` in Render mode. The image keeps accumulating samples while the
+camera is still, up to `-s` samples per pixel, and restarts whenever it moves.
+
+| Key / mouse | Action |
+|---|---|
+| `W` / `A` / `S` / `D` | Move forward / left / back / right |
+| `Q` / `E` | Move down / up |
+| `Shift` (held) | Move 4× faster |
+| Left drag | Look around |
+| Scroll | Fly speed ×1.25 / ÷1.25 |
+| `Space` | Reset camera |
+| `G` | Toggle denoiser |
+| `X` / `Z`, `T`, `N` / `M` | Exposure, filmic, highlights (same as Render mode) |
+| `R` | Full-quality render from the current view |
+| `F` | Leave live mode, keeping the last image (then `S` saves it) |
+
 ## Visualize mode (BVH viewer)
 
 | Key / mouse | Action |
@@ -64,15 +93,29 @@ Exposure prints its new value as stops in the console.
 | `Space` | Reset camera |
 | Left drag / right drag / scroll | Rotate / pan / zoom |
 
-## Command line equivalents
+## Command line options
+
+Usage: `pathtracer.exe [options] <scenefile>`. The scene can be `.dae`, `.glb`
+or `.gltf`.
 
 | Option | Setting |
 |---|---|
-| `-s <n>` | samples per pixel |
+| `-s <n>` | samples per pixel (maximum, when adaptive sampling is on) |
+| `-a <batch> <tol>` | adaptive sampling: check every `<batch>` samples, and stop a pixel once its 95% confidence interval is within `<tol>` × its mean (e.g. `-a 64 0.05`) |
 | `-l <n>` | area light samples |
 | `-m <n>` | max ray depth |
-| `-x <stops>` | exposure |
-| `-T` | filmic tone curve |
+| `-o <0/1>` | accumulate bounces of light |
+| `-D` | denoise the result with the OptiX AI denoiser (GPU) |
+| `-x <stops>` | exposure (image scaled by 2^x, default 0) |
+| `-T` | filmic (ACES) tone curve instead of clipping |
 | `-W <white>` | highlight compression white point (e.g. 4; 0 = off) |
+| `-b <radius>` | lens radius (aperture size) |
+| `-d <dist>` | focal distance |
+| `-e <file.exr>` | environment map |
+| `-c <file>` | load camera settings (as written by `D` in Render mode) |
+| `-t <n>` | render threads (CPU path) |
+| `-H` | hemisphere sampling for direct lighting (CPU path) |
 | `-r <w> <h>` | resolution |
-| `-f <file>` | render to file without a window |
+| `-p <x> <y> <dx> <dy>` | render only this cell |
+| `-f <file.png>` | render to file without a window |
+| `-h` | print help |
