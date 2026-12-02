@@ -1,5 +1,7 @@
 #include "light.h"
 
+#include <algorithm>
+#include <cmath>
 #include <iostream>
 
 #include "pathtracer/sampler.h"
@@ -59,8 +61,9 @@ void InfiniteHemisphereLight::createGPU(GPULight_t* light) const {
 
 // Point Light //
 
-PointLight::PointLight(const Vector3D rad, const Vector3D pos) : 
-  radiance(rad), position(pos) { }
+PointLight::PointLight(const Vector3D rad, const Vector3D pos,
+                       bool inverse_square, float range) :
+  radiance(rad), position(pos), inverse_square(inverse_square), range(range) { }
 
 Vector3D PointLight::sample_L(const Vector3D p, Vector3D* wi,
                              double* distToLight,
@@ -69,6 +72,9 @@ Vector3D PointLight::sample_L(const Vector3D p, Vector3D* wi,
   *wi = d.unit();
   *distToLight = d.norm();
   *pdf = 1.0;
+  // TODO: If inverse_square is set (glTF lights), `radiance` is an intensity:
+  // divide by the squared distance, and if range > 0 also multiply by the
+  // window clamp(1 - (d / range)^4, 0, 1)^2.
   return radiance;
 }
 
@@ -77,24 +83,38 @@ void PointLight::createGPU(GPULight_t* light) const {
   light->type = GPU_LIGHT_POINT;
   light->radiance = this->radiance;
   light->position = this->position;
+  light->inv_square = this->inverse_square ? 1 : 0;
+  light->range = this->range;
 }
 
 
 // Spot Light //
 
-SpotLight::SpotLight(const Vector3D rad, const Vector3D pos,
-                     const Vector3D dir, double angle) {
-
-}
+SpotLight::SpotLight(const Vector3D rad, const Vector3D pos, const Vector3D dir,
+                     float inner, float outer, bool inverse_square, float range)
+  : radiance(rad), position(pos), direction(dir.unit()),
+    cos_inner(cosf(inner)), cos_outer(cosf(outer)),
+    inverse_square(inverse_square), range(range) { }
 
 Vector3D SpotLight::sample_L(const Vector3D p, Vector3D* wi,
                              double* distToLight, double* pdf) const {
+  // TODO: Like PointLight::sample_L (including its inverse_square / range
+  // falloff), then multiply by the cone falloff t^2, where
+  //   cd = -dot(direction, *wi)
+  //   t  = clamp((cd - cos_outer) / (cos_inner - cos_outer), 0, 1)
   return Vector3D();
 }
 
 void SpotLight::createGPU(GPULight_t* light) const {
   *light = GPULight_t{};
-  light->type = GPU_LIGHT_UNKNOWN;
+  light->type = GPU_LIGHT_SPOT;
+  light->radiance = this->radiance;
+  light->position = this->position;
+  light->direction = this->direction;
+  light->cos_inner = this->cos_inner;
+  light->cos_outer = this->cos_outer;
+  light->inv_square = this->inverse_square ? 1 : 0;
+  light->range = this->range;
 }
 
 

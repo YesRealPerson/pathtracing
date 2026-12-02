@@ -13,6 +13,12 @@ Triangle::Triangle(const Mesh *mesh, size_t v1, size_t v2, size_t v3) {
   n1 = mesh->normals[v1];
   n2 = mesh->normals[v2];
   n3 = mesh->normals[v3];
+  const std::vector<Vector2D> &uvs = mesh->data().uvs;
+  if (uvs.size() == mesh->data().positions.size()) {
+    uv1 = uvs[v1];
+    uv2 = uvs[v2];
+    uv3 = uvs[v3];
+  }
   bbox = BBox(p1);
   bbox.expand(p2);
   bbox.expand(p3);
@@ -61,6 +67,7 @@ void Triangle::drawOutline(const Color &c, float alpha) const {
   glVertex3d(p3.x, p3.y, p3.z);
   glEnd();
 }
+
 void Triangle::createGPU(GPUPrimitive_t* prim) const {
   prim->a = this->p1;
   prim->b = this->p2;
@@ -69,6 +76,8 @@ void Triangle::createGPU(GPUPrimitive_t* prim) const {
   prim->nb = this->n2;
   prim->nc = this->n3;
   prim->type = GPU_PRIM_TRIANGLE;
+  // TODO: Texture coordinates. Copy uv1..uv3 into ta, tb, tc so textured
+  // (glTF) meshes can be shaded.
 }
 
 } // namespace SceneObjects

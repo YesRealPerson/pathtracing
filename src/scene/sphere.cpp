@@ -52,6 +52,7 @@ void Sphere::drawOutline(const Color &c, float alpha) const {
 }
 
 void Sphere::createGPU(GPUPrimitive_t* prim) const {
+  *prim = GPUPrimitive_t{};
   prim->a = this->o;
   prim->b.x = this->r;
   prim->b.y = this->r2;

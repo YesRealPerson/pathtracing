@@ -76,7 +76,8 @@ public:
 
   Vector3D p1, p2, p3;
   Vector3D n1, n2, n3;
-  
+  Vector2D uv1, uv2, uv3; ///< texture coordinates (0 if the mesh has none)
+
   BSDF* bsdf;
 
   BBox bbox;
