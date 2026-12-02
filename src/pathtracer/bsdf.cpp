@@ -120,6 +120,23 @@ void EmissionBSDF::createGPU(GPUBSDF_t* bsdf) const {
   bsdf->radiance = this->radiance;
 }
 
+// Perfect mirror on the GPU (see bsdf_sample_delta in gpu_pathtrace.cuh)
+void MirrorBSDF::createGPU(GPUBSDF_t* bsdf) const {
+  bsdf->type = MIRROR;
+  bsdf->reflectance = this->reflectance;
+  bsdf->radiance = Vector3D();
+}
+
+// Smooth dielectric on the GPU: Fresnel-weighted choice between reflection
+// and refraction. The GPU stores the transmittance (tint) in reflectance;
+// reflection is untinted. Roughness is ignored (no frosted glass yet).
+void GlassBSDF::createGPU(GPUBSDF_t* bsdf) const {
+  bsdf->type = GLASS;
+  bsdf->reflectance = this->transmittance;
+  bsdf->radiance = Vector3D();
+  bsdf->ior = (float)this->ior;
+}
+
 // Unsupported BSDF on GPU: fall back to black diffuse
 void BSDF::createGPU(GPUBSDF_t* bsdf) const {
   fprintf(stderr, "[GPUScene] Unsupported BSDF type on GPU; using black diffuse.\n");

@@ -1,6 +1,5 @@
 #include "gpu_render.h"
-#include "gpu_intersect.cuh"
-#include "CGL/vector2D.h"
+#include "CGL/vector3D.h"
 
 #include <cuda_runtime.h>
 #include <curand_kernel.h>
@@ -20,282 +19,15 @@
       exit(1);                                        \
     }                                                 \
   } while (0)
-// large float offset
-#define EPS_F2 1e-4f
-
 namespace CGL
 {
 
-  // See Camera::generate_ray and GPU Camera
-  __device__ inline GPURay camera_ray(const GPUCamera &c, float x, float y)
-  {
-    float xc = (2.f * x - 1.f) * c.tan_half_hfov;
-    float yc = (2.f * y - 1.f) * c.tan_half_vfov;
-    Vector3D d = (c.c2w * Vector3D(xc, yc, -1.f)).unit();
-    return make_gpu_ray(c.pos, d, c.nclip, c.fclip);
-  }
-
-  __device__ inline bool gpu_coin_flip(curandStatePhilox4_32_10_t *rng, float chance)
-  {
-    return curand_uniform(rng) < chance;
-  }
-
-  // see UniformGridSampler2D
-  __device__ inline Vector2D gpu_sample_grid_2d(curandStatePhilox4_32_10_t *rng)
-  {
-    return Vector2D(curand_uniform(rng), curand_uniform(rng));
-  }
-
-  // see CosineWeightedHemisphereSampler3D
-  __device__ inline Vector3D gpu_sample_cosine_hemisphere(curandStatePhilox4_32_10_t *rng, float *pdf)
-  {
-    float Xi1 = curand_uniform(rng);
-    float Xi2 = curand_uniform(rng);
-    float r = sqrtf(Xi1);
-    float theta = 2.f * PI_F * Xi2;
-    float z = sqrtf(fmaxf(0.f, 1.f - Xi1));
-    float s, c;
-    sincosf(theta, &s, &c);
-    *pdf = z / PI_F;
-    return Vector3D(r * c, r * s, z);
-  }
-
-  // see UniformHemisphereSampler3D (pdf = 1 / 2pi)
-  __device__ inline Vector3D gpu_sample_uniform_hemisphere(curandStatePhilox4_32_10_t *rng)
-  {
-    float z = curand_uniform(rng); // cos(theta)
-    float sinTheta = sqrtf(fmaxf(0.f, 1.f - z * z));
-    float phi = 2.f * PI_F * curand_uniform(rng);
-    float s, c;
-    sincosf(phi, &s, &c);
-    return Vector3D(c * sinTheta, s * sinTheta, z);
-  }
-
-  // See SceneLight::sample_L implementations in light.cpp
-  // p is the hit point (world space); wi is returned in world space
-  __device__ inline Vector3D sample_L(const GPULight &L, curandStatePhilox4_32_10_t *rng,
-                                      const Vector3D &p, Vector3D *wi,
-                                      float *distToLight, float *pdf)
-  {
-    switch (L.type)
-    {
-    case GPU_LIGHT_POINT:
-    {
-      Vector3D d = L.position - p;
-      *distToLight = d.norm();
-      *wi = d / *distToLight;
-      *pdf = 1.f;
-      return L.radiance;
-    }
-    case GPU_LIGHT_DIRECTIONAL:
-    {
-      *wi = L.direction;
-      *distToLight = INFINITY;
-      *pdf = 1.f;
-      return L.radiance;
-    }
-    case GPU_LIGHT_AREA:
-    {
-      Vector2D s = gpu_sample_grid_2d(rng) - Vector2D(0.5f, 0.5f);
-      Vector3D d = L.position + s.x * L.dim_x + s.y * L.dim_y - p;
-      float cosTheta = dot(d, L.direction);
-      float sqDist = d.norm2();
-      float dist = sqrtf(sqDist);
-      *wi = d / dist;
-      *distToLight = dist;
-      *pdf = sqDist / (L.area * fabsf(cosTheta));
-      return cosTheta < 0.f ? L.radiance : Vector3D(0.f);
-    }
-    case GPU_LIGHT_HEMISPHERE:
-    {
-      Vector3D s = gpu_sample_uniform_hemisphere(rng);
-      *wi = s.x * L.dim_x + s.y * L.dim_y + s.z * L.direction;
-      *distToLight = INFINITY;
-      *pdf = 1.f / (2.f * PI_F);
-      return L.radiance;
-    }
-    default: // Bad light
-      *wi = Vector3D(0.f);
-      *distToLight = 0.f;
-      *pdf = 1.f;
-      return Vector3D(0.f);
-    }
-  }
-  // Note function signature needs to change if we add other materials
-  // For sample_f too
-  __device__ inline Vector3D bsdf_f(GPUBSDF bsdf)
-  {
-    switch (bsdf.type)
-    {
-    case EMISSIVE:
-      return Vector3D(0.f);
-    case DIFFUSE:
-      return bsdf.reflectance / PI_F;
-    default:
-      return Vector3D(0.f);
-    }
-  }
-
-  __device__ Vector3D bsdf_sample_f(GPUBSDF bsdf, curandStatePhilox4_32_10_t *rng,
-                                    Vector3D *wi, float *pdf)
-  {
-    Vector3D f = bsdf_f(bsdf);
-    switch (bsdf.type)
-    {
-    case EMISSIVE:
-    case DIFFUSE:
-      *wi = gpu_sample_cosine_hemisphere(rng, pdf);
-      return bsdf_f(bsdf);
-    default:
-      return Vector3D(0.f);
-    }
-  }
-
-  // See bsdf.cpp make_coord_space
-  __device__ void gpu_make_coord_space(Matrix3x3 &o2w, const Vector3D n)
-  {
-    Vector3D z = Vector3D(n.x, n.y, n.z);
-    Vector3D h = z;
-    if (fabsf(h.x) <= fabsf(h.y) && fabsf(h.x) <= fabsf(h.z))
-      h.x = 1.0;
-    else if (fabsf(h.y) <= fabsf(h.x) && fabsf(h.y) <= fabsf(h.z))
-      h.y = 1.0;
-    else
-      h.z = 1.0;
-
-    z.normalize();
-    Vector3D y = cross(h, z);
-    y.normalize();
-    Vector3D x = cross(z, y);
-    x.normalize();
-
-    o2w[0] = x;
-    o2w[1] = y;
-    o2w[2] = z;
-  }
-  // Returns luminance at this point in the scene
-  __device__ Vector3D bounce(GPUSceneView scene, curandStatePhilox4_32_10_t *rng,
-                             GPURay r, GPUIntersect hit)
-  {
-    // hit is garaunteed to be properly filled
-    Vector3D L_out(0.f);
-    // One bounce
-    const Vector3D hit_p = r.o + r.d * hit.t;
-    Vector3D fr = bsdf_f(scene.bsdfs[hit.bsdf_id]);
-    for (int j = 0; j < scene.num_lights; j++)
-    {
-      const GPULight light = scene.lights[j];
-      if (light.type == GPU_LIGHT_UNKNOWN)
-        continue;
-      Vector3D out, wi;
-      float dist, pdf;
-      int n = scene.ns_area_light;
-      if (light.type == GPU_LIGHT_POINT || light.type == GPU_LIGHT_DIRECTIONAL)
-        n = 1;
-      for (int i = 0; i < n; i++)
-      {
-        Vector3D L = sample_L(light, rng, hit_p, &wi, &dist, &pdf);
-        GPURay i2l = make_gpu_ray(hit_p + EPS_F2 * hit.n, wi, 0.f, dist - EPS_F2); // origin at hit point, random direction
-        // Nothign blocking th elight
-        if (!has_intersection_scene(scene, i2l))
-        {
-          // both need to be in object coords
-          float theta = dot(hit.n, wi);
-          if (theta < 0)
-            continue; // light is behind the surface
-          out += fr * L * theta / pdf;
-        }
-      }
-      L_out += out / n;
-    }
-    return L_out;
-  }
-  __global__ void render_kernel(
-      GPUSceneView scene, GPUCamera cam,
-      Vector3D *accum, Vector3D *s12, bool *converge,
-      int w, int h,
-      curandStatePhilox4_32_10_t *states)
-  {
-    // thread id
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-    if (x >= w || y >= h)
-      return;
-    int id = y * w + x;
-    if (converge[id])
-      return;
-    curandStatePhilox4_32_10_t rng = states[id];
-
-    float xOfst = curand_uniform(&rng);
-    float yOfst = curand_uniform(&rng);
-    GPURay r = camera_ray(cam, (x + xOfst) / w, (y + yOfst) / h);
-    int depth = scene.max_ray_depth;
-    Vector3D L_out = Vector3D(0.f);
-    GPUIntersect hit;
-    Vector3D fr = Vector3D(1.f);
-
-    while (depth > 0)
-    {
-      if (!intersect_scene(scene, r, hit))
-        break;
-
-      if (depth == scene.max_ray_depth)
-        L_out += scene.bsdfs[hit.bsdf_id].radiance;
-      if (scene.bsdfs[hit.bsdf_id].type == EMISSIVE)
-        break;
-
-      // Russian Roulette
-
-      if (depth < scene.max_ray_depth - 1)
-      {
-        if (gpu_coin_flip(&rng, 0.35f))
-          break;
-        fr = fr / 0.65f;
-      }
-
-      // Light at hit point, initial hit has fr of 1
-      L_out += fr * bounce(scene, &rng, r, hit);
-
-      // Change of Basis stuff
-      Matrix3x3 o2w;
-      gpu_make_coord_space(o2w, hit.n);
-      Matrix3x3 w2o = o2w.T();
-
-      Vector3D hit_p = r.o + r.d * hit.t;
-      Vector3D w_out = w2o * (-r.d);
-
-      // Setup for next iter
-      Vector3D wi;
-      float pdf;
-      Vector3D nextf = bsdf_sample_f(scene.bsdfs[hit.bsdf_id], &rng, &wi, &pdf);
-      Vector3D wiw = o2w * wi;
-      float theta = dot(hit.n, wiw);
-      fr = fr *nextf *theta / pdf;
-      r = make_gpu_ray(hit_p + EPS_F2 * wiw, wiw, 0.f, INF_F);
-      depth--;
-    }
-    accum[id] += L_out;
-    Vector3D sigma = s12[id]; // (s1, s2, # of itrs)
-    float lum = L_out.illum();
-    sigma += Vector3D(lum, lum * lum, 1);
-    float n = sigma.z;
-    if (((int)n) % scene.samples_per_batch == 0 && n > 1)
-    {
-      float s1 = sigma.x;
-      float s2 = sigma.y;
-      float s = (s2 - s1 * s1 / n) / (n - 1);
-      s = fmaxf(s, 0.f);
-      s = sqrtf(s);
-      float mu = s1 / n;
-      float I = 1.96f * (s / sqrt(n));
-      if (I <= scene.maxTolerance * mu)
-      {
-        converge[id] = true;
-      }
-    }
-    s12[id] = sigma;
-    states[id] = rng;
-  }
+  /* UNREVIEWED CLAUDE CODE */
+  // The CUDA render kernel (render_kernel / render()) was removed: rendering
+  // is done by OptiX now (optix_render in gpu_optix.cu, which runs
+  // trace_pixel from gpu_pathtrace.cuh). This file just manages the buffers
+  // OptiX renders into: the accumulator and the per-pixel RNG states.
+  /* END UNREVIEWED CLAUDE CODE */
 
   // Setup randoms per pixel
   __global__ void curand_setup(curandStatePhilox4_32_10_t *states, int w, int h)
@@ -331,25 +63,48 @@ namespace CGL
       CUDA_CALL(cudaFree(buf.s12));
     if (buf.converge)
       CUDA_CALL(cudaFree(buf.converge));
+    if (buf.albedo)
+      CUDA_CALL(cudaFree(buf.albedo));
+    if (buf.normal)
+      CUDA_CALL(cudaFree(buf.normal));
     buf.states = nullptr;
     buf.d_out = nullptr;
     buf.s12 = nullptr;
     buf.converge = nullptr;
+    buf.albedo = nullptr;
+    buf.normal = nullptr;
+    if (buf.first_pos)
+      CUDA_CALL(cudaFree(buf.first_pos));
+    buf.first_pos = nullptr;
+    if (buf.rgba)
+      CUDA_CALL(cudaFree(buf.rgba));
+    buf.rgba = nullptr;
+    if (buf.display_rgba)
+      CUDA_CALL(cudaFree(buf.display_rgba));
+    buf.display_rgba = nullptr;
+    buf.display_px = 0;
     buf.w = buf.h = 0;
   }
 
-  void render_init(GPURenderBuffers &buf, int w, int h)
+  void render_init(GPURenderBuffers &buf, int w, int h, bool reseed)
   {
     if (w <= 0 || h <= 0)
       return;
-    // Already set up at this size: keep the RNG streams going, just reset
-    // the accumulator for a fresh render
+    // Already set up at this size: keep the RNG streams going (or restart
+    // them, if asked), just reset the accumulator for a fresh render
     size_t pixels = (size_t)w * h;
     if (buf.states && buf.d_out && buf.w == w && buf.h == h)
     {
+      if (reseed)
+      {
+        curand_setup<<<grid_for(w, h), kBlock>>>(buf.states, w, h);
+        CUDA_CALL(cudaGetLastError());
+      }
       CUDA_CALL(cudaMemset(buf.d_out, 0, pixels * sizeof(Vector3D)));
       CUDA_CALL(cudaMemset(buf.s12, 0, pixels * sizeof(Vector3D)));
       CUDA_CALL(cudaMemset(buf.converge, 0, pixels * sizeof(bool)));
+      CUDA_CALL(cudaMemset(buf.albedo, 0, pixels * sizeof(Vector3D)));
+      CUDA_CALL(cudaMemset(buf.normal, 0, pixels * sizeof(Vector3D)));
       return;
     }
 
@@ -361,6 +116,13 @@ namespace CGL
     CUDA_CALL(cudaMemset(buf.s12, 0, pixels * sizeof(Vector3D)));
     CUDA_CALL(cudaMalloc(&buf.converge, pixels * sizeof(bool)));
     CUDA_CALL(cudaMemset(buf.converge, 0, pixels * sizeof(bool)));
+    CUDA_CALL(cudaMalloc(&buf.albedo, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMemset(buf.albedo, 0, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMalloc(&buf.normal, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMemset(buf.normal, 0, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMalloc(&buf.first_pos, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMemset(buf.first_pos, 0, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMalloc(&buf.rgba, pixels * sizeof(unsigned int)));
     buf.w = w;
     buf.h = h;
 
@@ -369,14 +131,16 @@ namespace CGL
     CUDA_CALL(cudaDeviceSynchronize());
   }
 
-  void render(const GPUSceneView &scene, const GPUCamera cam, GPURenderBuffers &buf)
+  void render_sample_counts(const GPURenderBuffers &buf, int *host_out)
   {
-    if (!buf.states || !buf.d_out || scene.num_nodes == 0)
+    if (!buf.s12)
       return;
-    render_kernel<<<grid_for(buf.w, buf.h), kBlock>>>(scene, cam, buf.d_out, buf.s12, buf.converge,
-                                                      buf.w, buf.h, buf.states);
-    CUDA_CALL(cudaGetLastError());
-    CUDA_CALL(cudaDeviceSynchronize());
+    size_t pixels = (size_t)buf.w * buf.h;
+    std::vector<Vector3D> s12(pixels);
+    CUDA_CALL(cudaMemcpy(s12.data(), buf.s12, pixels * sizeof(Vector3D),
+                         cudaMemcpyDeviceToHost));
+    for (size_t i = 0; i < pixels; i++)
+      host_out[i] = (int)(s12[i].z + 0.5f); // s12.z = samples this pixel took
   }
 
   void render_readback(const GPURenderBuffers &buf, Vector3D *host_out)
@@ -395,6 +159,123 @@ namespace CGL
       float n = s12[i].z; // number of samples actually taken
       host_out[i] = n > 0.f ? host_out[i] * (1.f / n) : Vector3D(0.f);
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // GPU tone mapping. Every step mirrors HDRImageBuffer::toColor and
+  // ImageBuffer::update_pixel (util/image.h), so the GPU and CPU paths give
+  // the same image; keep them in sync if one changes.
+  // ---------------------------------------------------------------------------
+
+  // Narkowicz's fit of the ACES filmic curve (maps [0, inf) to [0, 1))
+  __device__ inline float aces(float v)
+  {
+    v = fmaxf(v, 0.f);
+    return (v * (2.51f * v + 0.03f)) / (v * (2.43f * v + 0.59f) + 0.14f);
+  }
+
+  // Gamma-encode one channel and clamp to [0, 1], with the same comparisons
+  // as std::max(0, std::min(x, 1)) so NaN ends up the same as on the CPU
+  __device__ inline float encode(float v)
+  {
+    float g = powf(v, 1.f / 2.2f);
+    g = (1.f < g) ? 1.f : g;  // std::min(g, 1)
+    return (0.f < g) ? g : 0.f; // std::max(0, g)
+  }
+
+  // One thread per output pixel i of a w x h image. The source pixel is at
+  // the same (x, y) in an image whose rows are src_w pixels long (src_w = w
+  // unless tone mapping part of a bigger image).
+  __global__ void tonemap_kernel(const Vector3D *accum, const Vector3D *s12,
+                                 const Vector3D *linear, int src_w, int w, GPUToneMap tm,
+                                 unsigned int *rgba, int pixels)
+  {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= pixels)
+      return;
+    int src = (i / w) * src_w + i % w;
+
+    // Pixel value: already averaged, or the sum / this pixel's sample count
+    Vector3D s;
+    if (linear)
+      s = linear[src];
+    else
+    {
+      float n = s12[src].z;
+      s = n > 0.f ? accum[src] * (1.f / n) : Vector3D(0.f);
+    }
+
+    // Exposure: sqrt(2^level) with level = 1, times the -x multiplier
+    const float exposure = sqrtf(2.f) * tm.scale;
+    float lr = s.x * exposure, lg = s.y * exposure, lb = s.z * exposure;
+
+    if (tm.white > 0.f)
+    {
+      // Highlight compression (extended Reinhard on luminance), RGB scaled
+      // by the same factor so hue is kept
+      float Y = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb;
+      if (Y > 0.f)
+      {
+        float k = (1.f + Y / (tm.white * tm.white)) / (1.f + Y);
+        lr *= k; lg *= k; lb *= k;
+      }
+    }
+    if (tm.filmic)
+    {
+      lr = aces(lr); lg = aces(lg); lb = aces(lb);
+    }
+
+    // Pack like ImageBuffer::update_pixel: 0xAABBGGRR, truncating * 255
+    unsigned int r = (unsigned int)(fminf(fmaxf(encode(lr), 0.f), 1.f) * 255);
+    unsigned int g = (unsigned int)(fminf(fmaxf(encode(lg), 0.f), 1.f) * 255);
+    unsigned int b = (unsigned int)(fminf(fmaxf(encode(lb), 0.f), 1.f) * 255);
+    rgba[i] = 0xFF000000u | (b << 16) | (g << 8) | r;
+  }
+
+  void render_tonemap(GPURenderBuffers &buf, const Vector3D *linear,
+                      const GPUToneMap &tm, unsigned int *host_out)
+  {
+    if (!buf.d_out || !buf.s12 || !buf.rgba)
+      return;
+    int pixels = buf.w * buf.h;
+    tonemap_kernel<<<(pixels + 255) / 256, 256>>>(buf.d_out, buf.s12, linear, buf.w, buf.w,
+                                                  tm, buf.rgba, pixels);
+    CUDA_CALL(cudaGetLastError());
+    // Only the finished 8-bit image crosses to the CPU (4 bytes per pixel,
+    // instead of 2 x 12 bytes for the accumulator + sample counts)
+    CUDA_CALL(cudaMemcpy(host_out, buf.rgba, (size_t)pixels * sizeof(unsigned int),
+                         cudaMemcpyDeviceToHost));
+  }
+
+  void render_tonemap_image(GPURenderBuffers &buf, const Vector3D *linear, int src_w,
+                            int w, int h, const GPUToneMap &tm, unsigned int *host_out)
+  {
+    if (!linear || w <= 0 || h <= 0)
+      return;
+    size_t pixels = (size_t)w * h;
+    if (buf.display_px < pixels)
+    {
+      if (buf.display_rgba)
+        CUDA_CALL(cudaFree(buf.display_rgba));
+      CUDA_CALL(cudaMalloc(&buf.display_rgba, pixels * sizeof(unsigned int)));
+      buf.display_px = pixels;
+    }
+    tonemap_kernel<<<(unsigned)((pixels + 255) / 256), 256>>>(nullptr, nullptr, linear, src_w,
+                                                              w, tm, buf.display_rgba,
+                                                              (int)pixels);
+    CUDA_CALL(cudaGetLastError());
+    CUDA_CALL(cudaMemcpy(host_out, buf.display_rgba, pixels * sizeof(unsigned int),
+                         cudaMemcpyDeviceToHost));
+  }
+
+  void copy_image_to_host(const Vector3D *dev, int src_w, int w, int h, Vector3D *host_out)
+  {
+    if (!dev || w <= 0 || h <= 0)
+      return;
+    // 2D copy: each of the h rows is w pixels, read from rows src_w apart
+    CUDA_CALL(cudaMemcpy2D(host_out, (size_t)w * sizeof(Vector3D), dev,
+                           (size_t)src_w * sizeof(Vector3D), (size_t)w * sizeof(Vector3D), h,
+                           cudaMemcpyDeviceToHost));
   }
 
 } // namespace CGL

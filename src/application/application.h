@@ -3,6 +3,7 @@
 
 // STL
 #include <string>
+#include <chrono>
 #include <iostream>
 #include <sstream>
 #include <algorithm>
@@ -87,6 +88,13 @@ struct AppConfig {
 
   double pathtracer_lensRadius;
   double pathtracer_focalDistance;
+
+  float pathtracer_exposure_ev = 0.0f; ///< -x: image exposure in stops
+  bool pathtracer_filmic = false;      ///< -T: ACES filmic tone curve
+  float pathtracer_white = 0.0f;       ///< -W: highlight white point (0 = off)
+  bool pathtracer_denoise = false;     ///< -D: OptiX AI denoiser on the result
+  bool pathtracer_upscale = false;     ///< -U: live mode 2x upscaling (with the denoiser)
+  Vector3D pathtracer_sky = Vector3D(0.0); ///< -K: constant sky radiance (GPU)
 };
 
 class Application : public Renderer {
@@ -116,6 +124,7 @@ class Application : public Renderer {
 
   void load_camera(std::string filename) {
     camera.load_settings(filename);
+    renderer->live_camera_moved(); // the preview restarts from the new view
   }
 
   enum Mode {
@@ -143,6 +152,11 @@ private:
   Camera camera;
   Camera canonicalCamera;
 
+  // Set when the scene file has an exact camera (glTF): resize() then keeps
+  // the file's field of view instead of the window's pixel focal length.
+  bool keep_file_fov = false;
+  Collada::CameraInfo file_camera_info;
+
   size_t screenW;
   size_t screenH;
 
@@ -152,6 +166,14 @@ private:
 
   // Rate of translation on scrolling.
   double scroll_rate;
+
+  // Live mode fly controls (UNREVIEWED CLAUDE CODE). Keys are tracked as
+  // held / not held because GLFW only reports presses and releases, and the
+  // camera should move every frame a key is down, scaled by frame time.
+  bool key_held[512] = {};  // indexed by GLFW key code
+  double fly_speed = 1.0;   // world units per second, set from the scene size
+  std::chrono::steady_clock::time_point last_fly_update;
+  void update_fly_camera(); // moves the camera from the held keys
 
   /*
     Called whenever the camera fov or screenW/screenH changes.
@@ -184,6 +206,8 @@ private:
 
   // Resets the camera to the canonical initial view position.
   void reset_camera();
+  /** Zoom: vertical FOV + delta degrees (9 / 0 keys in Render and live mode). */
+  void change_fov(double delta_degrees);
 
   // Rendering functions.
   void update_gl_camera();
@@ -228,6 +252,16 @@ private:
   void draw_hud();
   inline void draw_string(float x, float y,
     string str, size_t size, const Color& c);
+
+  // Render-mode info panels (I toggles): settings on the left, performance
+  // on the right
+  bool show_render_info = true;
+  void draw_render_info();
+  // P stopped the render: setting keys change values without re-rendering
+  // until R (so several can be changed without restarting the GPU each time)
+  bool render_held = false;
+  // The GPU scene is uploaded once (set_up_pathtracer), at load
+  bool pathtracer_ready = false;
 
   bool gl_window;
 

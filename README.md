@@ -1,5 +1,18 @@
-Notepad of useful commands because lol
-./build/pathtracer.exe -r 800 600 ./dae/sky/CBempty.dae
+# NOTE
+This branch is edited by Claude to read in glTF files and replace BVH building and intersections with OptiX. For more detail on what changed read `CHANGES.md`.
+
+This branch is effectively for demonstration purposes. We believe we've made all of the features covered by OptiX (besides the denoising model) thus we are hooking in OptiX for demonstration purposes of extremely optimized hardware acceleration.
+
+glTF loading is purely to introduce more complex scenes because exporting from DAE out of Blender was not working properly.
+
+<img src="./renders/rapture1.png">
+<img src="./renders/rapture2.png">
+<img src="./renders/rapture3.png">
+<img src="./renders/VoG2.png">
+<img src="./renders/dominion1.png">
+<img src="./renders/dominion3.png">
+
+# Old README, see the "pure" branch
 
 ## Acknowledgements
 Claude was used for a lot of debugging, and pointing out design flaws when it saw them while debugging 💀. Also it made the CMake file because I don't know how to do that.
@@ -53,51 +66,10 @@ GPU versions for the following
 1. Ray
 2. Intersect
 3. intersect_triangle
-4. intersect_sphere TODO
-5. intersect_bbox TODO
-6. intersect_scene TODO (claude dumb version for now, the GPU unironically just brute forces this shit though)
+4. intersect_sphere
+5. intersect_bbox
+6. intersect_scene
 
 ## Important Changes
 1. Replaced CPU rendering code for GPU code (see changes to application.cpp and raytraced_renderer.cpp, namely set_up_pathtracer, raytrace_gpu, and start_raytracing)
-2. Added createGPU functions for all primitives, see comment in gpu_scene.h:19 
-    - Notably BVHAccelerator is a Primitive subclass which has a degenerate createGPU function
-        - Bandaid but who cares
-
-## Main TODOs
-1. Construct proper BVH and BVH walking
-2. Sphere intersection
-3. Global Illumination
-    - IDK For now
-
-# CLAUDE README STUFF (not human written)
-
-## Leftover Claude code
-
-| Location | Marker | What it is |
-|---|---|---|
-| [gpu_scene.h:137-141](src/pathtracer/gpu_scene.h#L137-L141) | to be deleted | `upload_dummy_bvh()` declaration. |
-| [gpu_scene.cu:120-195](src/pathtracer/gpu_scene.cu#L120-L195) | unreviewed, to be deleted | `upload_dummy_bvh()`: copies primitives back to compute scene bounds, uploads one leaf covering every primitive. |
-| [gpu_intersect.cuh:100-152](src/pathtracer/gpu_intersect.cuh#L100-L152) | unreviewed, to be deleted | `intersect_scene()` / `has_intersection_scene()`: brute-force loop over every leaf in the node array, no culling. `render_kernel` uses both. |
-
-## Depreciated
-`raytrace_tile` / `worker_thread` are still defined but unused
-
-## GPU TODOs
-
-| Location | TODO |
-|---|---|
-| [gpu_intersect.cuh:75](src/pathtracer/gpu_intersect.cuh#L75) | `intersect_sphere`: not written, so spheres are invisible (no hits, no shadows). |
-| [gpu_intersect.cuh:96](src/pathtracer/gpu_intersect.cuh#L96) | `intersect_bbox`: placeholder returning `true`. Needed before real BVH traversal. |
-| [application.cpp:644](src/application/application.cpp#L644) | Make a proper BVH: flatten `BVHAccel` into `GPUBVHNode`s, and upload primitives in BVH order (the leaves index into the array). |
-| [raytraced_renderer.cpp:312](src/pathtracer/raytraced_renderer.cpp#L312) | `render_kernel` only does zero + one bounce. `max_ray_depth` and `samples_per_batch` are synced into `GPUScene` but nothing reads them yet (global illumination, adaptive sampling). |
-| [raytraced_renderer.cpp:317](src/pathtracer/raytraced_renderer.cpp#L317) | Ray count metric. |
-
-Not yet on the GPU:
-- Spot, sphere, mesh and environment lights upload as `GPU_LIGHT_UNKNOWN` and `render_kernel` skips them. Rays that miss return black.
-- Only `EMISSIVE` and `DIFFUSE` BSDFs exist on the GPU (`bsdf_f` returns 0 for anything else).
-
-## Minor issues (not blocking)
-
-- `render` seeds every pixel with the same fixed seed (184) on every call and never writes the RNG state back, so re-rendering gives identical noise. Fine for now; matters once batches/progressive rendering accumulate samples.
-- `render_kernel`'s light-sample loop reuses `i` as its counter, shadowing the `ns_aa` loop's `i`. Harmless, but easy to trip on when adding bounces.
-- `render` returns early when `num_nodes == 0`, leaving the previous contents of `sampleBuffer` in the frame.
+2. Added createGPU functions for all primitives, see comment in gpu_scene.h:19

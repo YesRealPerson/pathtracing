@@ -2,6 +2,7 @@
 #define CGL_RAYTRACER_H
 
 #include <stack>
+#include <chrono>
 #include <thread>
 #include <atomic>
 #include <mutex>
@@ -32,6 +33,7 @@ using CGL::SceneObjects::BVHAccel;
 #include "pathtracer.h"
 #include "pathtracer/gpu_scene.h"
 #include "pathtracer/gpu_render.h"
+#include "pathtracer/gpu_optix.h"
 
 namespace CGL {
 
@@ -105,7 +107,39 @@ public:
    * Scene data already uploaded to the GPU. Does NOT take ownership.
    * start_raytracing renders from this (GPU-only).
    */
-  void set_gpu_scene(GPUScene* gs) { gpu_scene = gs; }
+  void set_gpu_scene(GPUScene* gs);
+
+  /**
+   * Exposure in stops (the -x option): the image is scaled by 2^ev before
+   * gamma / clamping. 0 = unchanged.
+   */
+  void set_exposure(float ev) { pt->exposure = powf(2.0f, ev); }
+
+  /**
+   * Use the ACES filmic tone curve instead of clipping highlights (-T).
+   */
+  void set_filmic(bool on) { pt->filmic = on; }
+
+  /**
+   * Run the OptiX AI denoiser on the GPU render before display / saving (-D).
+   */
+  void set_denoise(bool on) { denoise = on; }
+
+  /**
+   * Live mode 2x upscaling (-U, U key): while the denoiser is on, trace at
+   * half the window size in each direction and let OptiX's temporal upscaling
+   * denoiser fill in the rest (the DLSS Super Resolution idea).
+   */
+  void set_upscale(bool on) { upscale = on; }
+
+  /** Constant sky radiance for rays that leave the scene (-K, GPU only). */
+  void set_sky(const Vector3D &s) { sky = s; }
+
+  /**
+   * Highlight compression white point (-W): brightness at this value maps to
+   * white and brighter values roll off smoothly, hue kept. 0 = off.
+   */
+  void set_white(float w) { pt->white = w; }
 
   /**
    * Sets the pathtracer's frame size. If in a running state (VISUALIZE,
@@ -150,6 +184,58 @@ public:
    */
   void start_raytracing();
 
+  /**
+   * Live (interactive) mode, GPU only (UNREVIEWED CLAUDE CODE). From READY,
+   * renders a few samples every displayed frame on the calling (GUI) thread,
+   * accumulating while the camera is still. stop_live() leaves it, keeping the
+   * last image as a finished render (DONE).
+   */
+  /**
+   * preview = Edit mode's view: the same fly-around live loop, but camera rays
+   * only, shaded like PathTracer::normal_shading / debug_shading (no lighting,
+   * no denoiser or upscaling, neutral tone mapping, at most 16 spp).
+   */
+  void start_live(bool preview = false);
+  bool is_preview() const { return state == LIVE && live_preview; }
+  void stop_live();
+  /**
+   * P key: stop tracing but keep the image on screen. A full render ends
+   * early (the GPU thread finishes the current sample, shows the partial
+   * image and goes to DONE, so S still saves it); live mode is left as with F.
+   */
+  void stop_render();
+  bool is_live() const { return state == LIVE; }
+
+  /** What the on-screen info panels show (Application::draw_render_info). */
+  struct RenderInfo {
+    bool active = false;      ///< rendering, finished or live (something on screen)
+    bool live = false;
+    bool preview = false;     ///< Edit mode's normal-shaded preview
+    bool rendering = false;   ///< full render still running
+    int spp_done = 0;         ///< samples per pixel so far (passes; adaptive
+                              ///< sampling may stop some pixels sooner)
+    int spp_target = 0;       ///< -s
+    int area_samples = 0;     ///< -l: light samples per hit
+    int max_depth = 0;        ///< -m: bounces
+    int trace_w = 0, trace_h = 0; ///< size actually traced
+    int out_w = 0, out_h = 0;     ///< size shown
+    bool denoise = false;
+    bool upscale = false;         ///< upscaling requested (-U / U)
+    bool upscale_active = false;  ///< ...and actually running (live + denoiser)
+    double fps = 0.0;             ///< frames drawn per second
+    double ms_per_spp = 0.0;      ///< live mode: tracing cost of one sample
+  };
+  RenderInfo render_info() const;
+  /** The camera moved: the next live frame starts accumulating from zero. */
+  void live_camera_moved() { live_reset = true; }
+  /** Turn the OptiX denoiser on / off (takes effect on the next frame). */
+  void toggle_denoise();
+  /** Live mode: toggle the firefly clamp / the fixed random sequence. */
+  void toggle_live_clamp();
+  void toggle_live_fixed_seed();
+  /** Turn live mode's 2x upscaling on / off (see set_upscale). */
+  void toggle_upscale();
+
   void render_to_file(std::string filename, size_t x, size_t y, size_t dx, size_t dy);
 
   void raytrace_cell(ImageBuffer& buffer);
@@ -187,6 +273,12 @@ public:
   void build_accel();
 
   /**
+   * Build the CPU BVH if it hasn't been built yet. Only the visualizer and
+   * autofocus need it; GPU rendering uses GPUScene's own BVH.
+   */
+  void ensure_accel();
+
+  /**
    * Visualize acceleration structures.
    */
   void visualize_accel() const;
@@ -209,8 +301,20 @@ public:
     READY,              ///< initialized ready to do stuff
     VISUALIZE,          ///< visualizing BVH accelerator aggregate
     RENDERING,          ///< started but not completed raytracing
-    DONE                ///< started and completed raytracing
+    DONE,               ///< started and completed raytracing
+    LIVE                ///< interactive GPU rendering, one batch per frame
   };
+
+  /** Copies -s, -m, -l, -a etc. into gpu_scene before a GPU render. */
+  void sync_gpu_settings();
+  /** One live-mode frame: trace, denoise, tone map, draw (GUI thread). */
+  void live_frame();
+
+  std::atomic<int> gpu_spp_done{0}; ///< full GPU render: samples finished so far
+  // Display rate for the info panel: frames drawn by update_screen, smoothed
+  int fps_frames = 0;
+  double fps_value = 0.0;
+  std::chrono::steady_clock::time_point fps_timer = std::chrono::steady_clock::now();
 
   PathTracer *pt;
 
@@ -224,6 +328,22 @@ public:
   GPUScene* gpu_scene = nullptr; ///< not owned
   GPURenderBuffers gpu_buffers;  ///< owned; device frame buffer + RNG states
   std::thread gpu_thread;        ///< runs raytrace_gpu(); joined by stop()
+  GPUOptixState* optix = nullptr; ///< owned; created by set_gpu_scene (UNREVIEWED CLAUDE CODE)
+  bool denoise = false;           ///< -D: show / save the OptiX-denoised image
+  bool upscale = false;           ///< -U: live mode renders at half size, upscaled 2x
+  Vector3D sky;                   ///< -K: constant sky radiance (0 = black)
+
+  // Live mode //
+  bool live_preview = false;      ///< live mode is the Edit-mode preview
+  bool live_reset = true;         ///< camera moved: restart accumulation next frame
+  bool live_show = true;          ///< frameBuffer needs a re-tone-map
+  bool live_dn_reset = true;      ///< temporal denoiser: start a new sequence (no history)
+  bool live_clamp = true;         ///< clamp firefly samples (C in live mode)
+  bool live_fixed_seed = true;    ///< same random sequence after every move (V in live mode)
+  int live_spp = 0;               ///< samples per pixel since the camera last moved
+  double live_ms_per_spp = 0.0;   ///< smoothed tracing cost of one sample per pixel
+  int live_stats_frames = 0;      ///< frames since the last status line
+  std::chrono::steady_clock::time_point live_stats_timer;
 
   // Integration state //
 

@@ -66,10 +66,23 @@ class Camera {
   */
   void rotate_by(const double dPhi, const double dTheta);
 
+  /*
+    First-person controls (live mode). fly() moves the camera and its target
+    together by `right` along the screen's x axis, `up` along world +y, and
+    `forward` along the view direction (world-space distances). look_by()
+    turns the view around the camera's own position by the same angles as
+    rotate_by, which instead orbits the camera around the target.
+  */
+  void fly(const double right, const double up, const double forward);
+  void look_by(const double dPhi, const double dTheta);
+
   Vector3D position() const { return pos; }
   Vector3D view_point() const { return targetPos; }
   Vector3D up_dir() const { return c2w[1]; }
   double v_fov() const { return vFov; }
+  double h_fov() const { return hFov; }
+  /** Sets the vertical FOV (degrees); the horizontal one follows the aspect ratio. */
+  void set_v_fov(double degrees);
   double aspect_ratio() const { return ar; }
   double near_clip() const { return nClip; }
   double far_clip() const { return fClip; }
