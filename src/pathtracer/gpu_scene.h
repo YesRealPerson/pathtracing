@@ -143,6 +143,13 @@ typedef struct GPUSceneView {
   // Debug: 1 = output the textured base color at the first hit instead of
   // lighting (set with the environment variable PT_DEBUG_ALBEDO=1).
   int debug_albedo;
+
+  // Firefly clamp: each camera sample's luminance is capped at this value
+  // (color scaled down, hue kept). 0 = off. Biased, so live mode only.
+  float clamp_max;
+
+  // Constant sky radiance seen by rays that leave the scene (-K). 0 = black.
+  Vector3D sky;
 } GPUSceneView_t;
 
 struct GPUScene {
@@ -155,6 +162,8 @@ struct GPUScene {
   size_t samples_per_batch = 32; // samples between adaptive sampling convergence checks
   float maxTolerance = 0.05f;    // adaptive sampling convergence tolerance
   int debug_albedo = 0;          // see GPUSceneView::debug_albedo
+  float clamp_max = 0.f;         // see GPUSceneView::clamp_max
+  Vector3D sky = Vector3D(0.f);  // see GPUSceneView::sky
 
   GPUBSDF* bsdfs = nullptr; // indexed by GPUPrimitive::bsdf_id
   size_t num_bsdfs = 0;
@@ -219,6 +228,8 @@ struct GPUScene {
     v.samples_per_batch = (int)samples_per_batch;
     v.maxTolerance = maxTolerance;
     v.debug_albedo = debug_albedo;
+    v.clamp_max = clamp_max;
+    v.sky = sky;
     return v;
   }
 

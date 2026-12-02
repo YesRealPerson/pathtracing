@@ -93,6 +93,7 @@ struct AppConfig {
   bool pathtracer_filmic = false;      ///< -T: ACES filmic tone curve
   float pathtracer_white = 0.0f;       ///< -W: highlight white point (0 = off)
   bool pathtracer_denoise = false;     ///< -D: OptiX AI denoiser on the result
+  Vector3D pathtracer_sky = Vector3D(0.0); ///< -K: constant sky radiance (GPU)
 };
 
 class Application : public Renderer {

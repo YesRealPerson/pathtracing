@@ -125,6 +125,9 @@ public:
    */
   void set_denoise(bool on) { denoise = on; }
 
+  /** Constant sky radiance for rays that leave the scene (-K, GPU only). */
+  void set_sky(const Vector3D &s) { sky = s; }
+
   /**
    * Highlight compression white point (-W): brightness at this value maps to
    * white and brighter values roll off smoothly, hue kept. 0 = off.
@@ -187,6 +190,9 @@ public:
   void live_camera_moved() { live_reset = true; }
   /** Turn the OptiX denoiser on / off (takes effect on the next frame). */
   void toggle_denoise();
+  /** Live mode: toggle the firefly clamp / the fixed random sequence. */
+  void toggle_live_clamp();
+  void toggle_live_fixed_seed();
 
   void render_to_file(std::string filename, size_t x, size_t y, size_t dx, size_t dy);
 
@@ -276,11 +282,14 @@ public:
   std::thread gpu_thread;        ///< runs raytrace_gpu(); joined by stop()
   GPUOptixState* optix = nullptr; ///< owned; created by set_gpu_scene (UNREVIEWED CLAUDE CODE)
   bool denoise = false;           ///< -D: show / save the OptiX-denoised image
+  Vector3D sky;                   ///< -K: constant sky radiance (0 = black)
 
   // Live mode //
   bool live_reset = true;         ///< camera moved: restart accumulation next frame
   bool live_show = true;          ///< frameBuffer needs a re-tone-map
   bool live_dn_reset = true;      ///< temporal denoiser: start a new sequence (no history)
+  bool live_clamp = true;         ///< clamp firefly samples (C in live mode)
+  bool live_fixed_seed = true;    ///< same random sequence after every move (V in live mode)
   int live_spp = 0;               ///< samples per pixel since the camera last moved
   double live_ms_per_spp = 0.0;   ///< smoothed tracing cost of one sample per pixel
   int live_stats_frames = 0;      ///< frames since the last status line

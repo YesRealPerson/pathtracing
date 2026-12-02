@@ -82,15 +82,20 @@ namespace CGL
     buf.w = buf.h = 0;
   }
 
-  void render_init(GPURenderBuffers &buf, int w, int h)
+  void render_init(GPURenderBuffers &buf, int w, int h, bool reseed)
   {
     if (w <= 0 || h <= 0)
       return;
-    // Already set up at this size: keep the RNG streams going, just reset
-    // the accumulator for a fresh render
+    // Already set up at this size: keep the RNG streams going (or restart
+    // them, if asked), just reset the accumulator for a fresh render
     size_t pixels = (size_t)w * h;
     if (buf.states && buf.d_out && buf.w == w && buf.h == h)
     {
+      if (reseed)
+      {
+        curand_setup<<<grid_for(w, h), kBlock>>>(buf.states, w, h);
+        CUDA_CALL(cudaGetLastError());
+      }
       CUDA_CALL(cudaMemset(buf.d_out, 0, pixels * sizeof(Vector3D)));
       CUDA_CALL(cudaMemset(buf.s12, 0, pixels * sizeof(Vector3D)));
       CUDA_CALL(cudaMemset(buf.converge, 0, pixels * sizeof(bool)));

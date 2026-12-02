@@ -430,7 +430,13 @@ namespace CGL
     while (depth > 0)
     {
       if (!tracer.closest(r, hit))
+      {
+        // Escaped the scene: constant sky (-K). Only found by BSDF sampling
+        // (no light sampling for it), so nothing is counted twice.
+        if (!scene.debug_albedo)
+          L_out += fr * scene.sky;
         break;
+      }
 
       const GPUShade shade = shade_hit(scene, hit);
       if (depth == scene.max_ray_depth)

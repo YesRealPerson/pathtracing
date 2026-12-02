@@ -76,7 +76,9 @@ camera is still, up to `-s` samples per pixel, and restarts whenever it moves.
 | Left drag | Look around |
 | Scroll | Fly speed ×1.25 / ÷1.25 |
 | `Space` | Reset camera |
-| `G` | Toggle denoiser |
+| `G` | Toggle denoiser (temporal while in live mode) |
+| `C` | Toggle firefly clamp: caps each sample at 8× the exposure's white (on by default) |
+| `V` | Toggle fixed random sequence: same random numbers after every move, so noise doesn't flicker (on by default) |
 | `X` / `Z`, `T`, `N` / `M` | Exposure, filmic, highlights (same as Render mode) |
 | `R` | Full-quality render from the current view |
 | `F` | Leave live mode, keeping the last image (then `S` saves it) |
@@ -106,6 +108,7 @@ or `.gltf`.
 | `-m <n>` | max ray depth |
 | `-o <0/1>` | accumulate bounces of light |
 | `-D` | denoise the result with the OptiX AI denoiser (GPU) |
+| `-K <r> <g> <b>` | constant sky radiance for rays that leave the scene (GPU; default black). Sponza: `-K 0.20 0.26 0.36` |
 | `-x <stops>` | exposure (image scaled by 2^x, default 0) |
 | `-T` | filmic (ACES) tone curve instead of clipping |
 | `-W <white>` | highlight compression white point (e.g. 4; 0 = off) |
