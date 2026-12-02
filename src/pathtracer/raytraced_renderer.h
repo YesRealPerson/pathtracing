@@ -32,6 +32,7 @@ using CGL::SceneObjects::BVHAccel;
 #include "pathtracer.h"
 #include "pathtracer/gpu_scene.h"
 #include "pathtracer/gpu_render.h"
+#include "pathtracer/gpu_optix.h"
 
 namespace CGL {
 
@@ -105,7 +106,7 @@ public:
    * Scene data already uploaded to the GPU. Does NOT take ownership.
    * start_raytracing renders from this (GPU-only).
    */
-  void set_gpu_scene(GPUScene* gs) { gpu_scene = gs; }
+  void set_gpu_scene(GPUScene* gs);
 
   /**
    * Sets the pathtracer's frame size. If in a running state (VISUALIZE,
@@ -224,6 +225,7 @@ public:
   GPUScene* gpu_scene = nullptr; ///< not owned
   GPURenderBuffers gpu_buffers;  ///< owned; device frame buffer + RNG states
   std::thread gpu_thread;        ///< runs raytrace_gpu(); joined by stop()
+  GPUOptixState* optix = nullptr; ///< owned; created by set_gpu_scene (UNREVIEWED CLAUDE CODE)
 
   // Integration state //
 

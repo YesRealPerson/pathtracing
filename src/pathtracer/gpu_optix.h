@@ -1,0 +1,31 @@
+#ifndef CGL_GPU_OPTIX_H
+#define CGL_GPU_OPTIX_H
+
+// The path tracing code is in gpu_pathtrace.cuh; OptiX finds the ray hits:
+// it builds the BVH and traverses it on the RT cores.
+
+#include "gpu_scene.h"
+#include "gpu_render.h"
+
+namespace CGL {
+
+// Opaque: OptiX context, compiled programs, pipeline, and the scene's
+// acceleration structure. Defined in gpu_optix.cu.
+struct GPUOptixState;
+
+// Creates the OptiX context and compiles the pipeline. One-time cost.
+GPUOptixState *optix_create();
+void optix_destroy(GPUOptixState *state);
+
+// Builds OptiX's acceleration structure (its BVH) over the scene's triangles.
+// Call after every GPUScene::upload.
+void optix_build_accel(GPUOptixState *state, const GPUSceneView &scene);
+
+// Traces one sample per pixel and adds it into buf.d_out. Blocks until done.
+// buf must be set up by render_init.
+void optix_render(GPUOptixState *state, const GPUSceneView &scene,
+                  const GPUCamera cam, GPURenderBuffers &buf);
+
+} // namespace CGL
+
+#endif // CGL_GPU_OPTIX_H

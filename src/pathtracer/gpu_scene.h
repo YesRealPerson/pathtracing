@@ -27,17 +27,6 @@ typedef struct GPUPrimitive {
   int bsdf_id; // index for BSDF list
 } GPUPrimitive_t;
 
-#define GPU_BVH_STACK_SIZE 64
-
-// The root is always node 0.
-// Flat BVH node
-typedef struct GPUBVHNode {
-  Vector3D bb_min, bb_max;
-  int left, right; // Index of left and right child
-  int start, count; // Start index and number of primitives inside node
-  // count is only nonzero for leaves, leaves naturally will not have children
-} GPUBVHNode_t;
-
 // Camera information to generate new rays
 typedef struct GPUCamera {
   Vector3D pos;
@@ -79,11 +68,9 @@ typedef struct GPULight {
 // Pointers/information needed for GPU kernels
 typedef struct GPUSceneView {
   const GPUPrimitive* primitives;
-  const GPUBVHNode*   nodes;
   const GPUBSDF*      bsdfs; // indexed by GPUPrimitive::bsdf_id
   const GPULight*     lights;
   int num_primitives;
-  int num_nodes;
   int num_bsdfs;
   int num_lights;
 
@@ -97,9 +84,6 @@ typedef struct GPUSceneView {
 struct GPUScene {
   GPUPrimitive* primitives = nullptr;
   size_t num_primitives = 0;
-
-  GPUBVHNode* nodes = nullptr;
-  size_t num_nodes = 0;
 
   size_t ns_aa = 1;          // camera rays per pixel
   size_t max_ray_depth = 1;  // maximum ray depth
@@ -131,17 +115,17 @@ struct GPUScene {
   GPUScene(const GPUScene&) = delete;
   GPUScene& operator=(const GPUScene&) = delete;
 
-  // Convert primitives to GPU equivalent, build the BVH, and send both to device
-  // Primitives are uploaded in BVH order so each leaf is a contiguous range
-  void upload(const std::vector<SceneObjects::Primitive*>& primitives,
-              size_t max_leaf_size = 4);
+  // Convert primitives to GPU equivalent and send them to the device.
+  // (UNREVIEWED CLAUDE CODE: no BVH here anymore; OptiX builds its own over
+  // these primitives, see optix_build_accel in gpu_optix.cu)
+  void upload(const std::vector<SceneObjects::Primitive*>& primitives);
 
   /// Convenience: collect every primitive in `scene` and upload.
-  void upload(const SceneObjects::Scene* scene, size_t max_leaf_size = 4);
+  void upload(const SceneObjects::Scene* scene);
 
   GPUSceneView view() const {
-    return { primitives, nodes, bsdfs, lights,
-             (int)num_primitives, (int)num_nodes, (int)num_bsdfs, (int)num_lights,
+    return { primitives, bsdfs, lights,
+             (int)num_primitives, (int)num_bsdfs, (int)num_lights,
              (int)ns_aa, (int)max_ray_depth, (int)ns_area_light,
              (int)samples_per_batch };
   }

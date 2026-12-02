@@ -1,0 +1,168 @@
+/* UNREVIEWED CLAUDE CODE */
+// OptiX device programs. This file is NOT compiled into the executable like
+// the other .cu files: CMake compiles it to OptiX-IR (optix_programs.optixir),
+// embeds those bytes into the program, and gpu_optix.cu hands them to OptiX at
+// runtime, which compiles them for the GPU together with its own traversal code.
+//
+// Programs (OptiX finds them by these exact names):
+//   __raygen__render       one launch index per pixel (like a CUDA kernel's
+//                          one thread per pixel); runs trace_pixel
+//   __closesthit__radiance runs once for the nearest hit (triangle or sphere);
+//                          reports which primitive, t, and for triangles
+//                          the barycentrics
+//   __miss__radiance       ray hit nothing (payload keeps its "miss" value)
+//   __miss__shadow         shadow ray hit nothing -> not occluded
+//
+// BVH traversal and the ray-triangle / ray-sphere tests happen inside
+// optixTrace(), between these programs: triangles on the RT cores, spheres
+// with OptiX's built-in sphere intersection program (see gpu_optix.cu).
+
+#include <optix.h>
+
+#include "gpu_pathtrace.cuh"
+#include "gpu_optix_params.h"
+
+// Filled by optixLaunch from the host's OptixLaunchParams. The name must match
+// pipelineLaunchParamsVariableName in gpu_optix.cu.
+// Declared as raw bytes because __constant__ variables can't have
+// constructors, and Vector3D / Matrix3x3 have them. lp() reads it as the
+// real struct.
+extern "C" {
+__constant__ __align__(16) unsigned char params[sizeof(CGL::OptixLaunchParams)];
+}
+
+namespace CGL
+{
+  __device__ inline const OptixLaunchParams &lp()
+  {
+    return *reinterpret_cast<const OptixLaunchParams *>(params);
+  }
+
+  static constexpr unsigned int MISS = 0xFFFFFFFFu;
+
+  __device__ inline float3 to_float3(const Vector3D &v) { return make_float3(v.x, v.y, v.z); }
+
+  // A ray with a NaN direction or an empty [min_t, max_t] range should just
+  // miss. OptiX calls those invalid rays (undefined behavior), so filter them
+  // out first.
+  __device__ inline bool valid_ray(const GPURay &r)
+  {
+    return !isnan(r.d.x + r.d.y + r.d.z) && r.max_t >= r.min_t;
+  }
+
+  // Scene queries for trace_pixel (gpu_pathtrace.cuh), answered by OptiX.
+  struct OptixTracer
+  {
+    // Closest hit. Payload registers carry the result back from
+    // __closesthit__radiance: p0 = index into scene.primitives (MISS if
+    // nothing hit), p1 = t, p2/p3 = barycentrics (triangles only). Floats
+    // travel as their bit patterns.
+    __device__ bool closest(GPURay r, GPUIntersect &hit) const
+    {
+      hit.prim_id = -1;
+      hit.t = r.max_t;
+      if (!valid_ray(r))
+        return false;
+
+      unsigned int p0 = MISS, p1 = 0, p2 = 0, p3 = 0;
+      optixTrace(lp().handle, to_float3(r.o), to_float3(r.d),
+                 r.min_t, r.max_t, 0.f /* rayTime */,
+                 OptixVisibilityMask(255),
+                 OPTIX_RAY_FLAG_DISABLE_ANYHIT,
+                 0 /* SBT offset */, 1 /* SBT stride */, 0 /* miss index: radiance */,
+                 p0, p1, p2, p3);
+      if (p0 == MISS)
+        return false;
+
+      int prim_id = (int)p0;
+      const GPUPrimitive &p = lp().scene.primitives[prim_id];
+      hit.t = __uint_as_float(p1);
+      if (p.type == GPU_PRIM_SPHERE)
+      {
+        // Sphere normal: from the center (p.a) out through the hit point,
+        // same as Sphere::normal
+        Vector3D hit_p = r.o + hit.t * r.d;
+        hit.n = (hit_p - p.a).unit();
+      }
+      else
+      {
+        // Smooth normal: interpolate the vertex normals. OptiX's barycentrics
+        // (b1, b2) weight vertices b and c; vertex a gets 1 - b1 - b2.
+        float b1 = __uint_as_float(p2);
+        float b2 = __uint_as_float(p3);
+        float alpha = 1.f - b1 - b2;
+        hit.n = (alpha * p.na + b1 * p.nb + b2 * p.nc).unit();
+      }
+      hit.prim_id = prim_id;
+      hit.bsdf_id = p.bsdf_id;
+      return true;
+    }
+
+    // Any hit (shadow rays). Assume occluded; __miss__shadow clears it.
+    // TERMINATE_ON_FIRST_HIT stops at the first triangle found, and
+    // DISABLE_CLOSESTHIT skips the closest-hit program since we only need yes/no.
+    __device__ bool any(GPURay r) const
+    {
+      if (!valid_ray(r))
+        return false;
+
+      unsigned int occluded = 1;
+      optixTrace(lp().handle, to_float3(r.o), to_float3(r.d),
+                 r.min_t, r.max_t, 0.f,
+                 OptixVisibilityMask(255),
+                 OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT |
+                     OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT,
+                 0, 1, 1 /* miss index: shadow */,
+                 occluded);
+      return occluded != 0;
+    }
+  };
+
+} // namespace CGL
+
+using namespace CGL;
+
+extern "C" __global__ void __raygen__render()
+{
+  // optixLaunch is exactly w x h, so every index is a valid pixel (no bounds
+  // check needed, unlike a CUDA grid rounded up to whole blocks)
+  const uint3 idx = optixGetLaunchIndex();
+  int x = (int)idx.x, y = (int)idx.y;
+  int id = y * lp().w + x;
+
+  curandStatePhilox4_32_10_t rng = lp().states[id];
+  lp().accum[id] += trace_pixel(lp().scene, OptixTracer{}, lp().cam,
+                                  x, y, lp().w, lp().h, &rng);
+  lp().states[id] = rng;
+}
+
+// Used by both hit groups (triangles and spheres)
+extern "C" __global__ void __closesthit__radiance()
+{
+  // optixGetPrimitiveIndex() counts within this GAS only; map it back to
+  // scene.primitives with the table for this geometry type
+  unsigned int idx = optixGetPrimitiveIndex();
+  if (optixGetPrimitiveType() == OPTIX_PRIMITIVE_TYPE_SPHERE)
+  {
+    optixSetPayload_0((unsigned int)lp().sphere_prim_ids[idx]);
+  }
+  else
+  {
+    const float2 b = optixGetTriangleBarycentrics();
+    optixSetPayload_0((unsigned int)lp().triangle_prim_ids[idx]);
+    optixSetPayload_2(__float_as_uint(b.x));
+    optixSetPayload_3(__float_as_uint(b.y));
+  }
+  optixSetPayload_1(__float_as_uint(optixGetRayTmax())); // t of this hit
+}
+
+extern "C" __global__ void __miss__radiance()
+{
+  // Nothing to do: payload 0 is still MISS
+}
+
+extern "C" __global__ void __miss__shadow()
+{
+  optixSetPayload_0(0); // not occluded
+}
+/* END UNREVIEWED CLAUDE CODE */

@@ -96,8 +96,21 @@ RaytracedRenderer::~RaytracedRenderer() {
   delete bvh;
   delete pt;
   render_free(gpu_buffers);
+  optix_destroy(optix); // UNREVIEWED CLAUDE CODE
 
 }
+
+/* UNREVIEWED CLAUDE CODE */
+// Called after every GPUScene::upload (application.cpp set_up_pathtracer).
+// This is where OptiX builds its BVH over the new scene, so that cost stays
+// out of the render timer. The OptiX pipeline is created on first use.
+void RaytracedRenderer::set_gpu_scene(GPUScene* gs) {
+  gpu_scene = gs;
+  if (!gs) return;
+  if (!optix) optix = optix_create();
+  optix_build_accel(optix, gs->view());
+}
+/* END UNREVIEWED CLAUDE CODE */
 
 /**
  * If in the INIT state, configures the pathtracer to use the given scene. If
@@ -286,7 +299,7 @@ void RaytracedRenderer::start_raytracing() {
   pt->scene = scene;
 
   // If there is no GPU scene or there is nothing in the BVH
-  if (!gpu_scene || gpu_scene->num_nodes == 0) {
+  if (!gpu_scene || !optix || gpu_scene->num_primitives == 0) { // UNREVIEWED CLAUDE CODE
     fprintf(stderr, "[PathTracer] No GPU scene uploaded; nothing to render.\n");
     state = DONE;
     // Notifies render to file to print result
@@ -304,7 +317,7 @@ void RaytracedRenderer::start_raytracing() {
 void RaytracedRenderer::raytrace_gpu() {
   size_t w = frameBuffer.w, h = frameBuffer.h;
 
-  fprintf(stdout, "[PathTracer] Rendering on GPU...\n"); fflush(stdout);
+  fprintf(stdout, "[PathTracer] Rendering on GPU (OptiX)...\n"); fflush(stdout);
   Timer timer;
   timer.start();
 
@@ -322,7 +335,7 @@ void RaytracedRenderer::raytrace_gpu() {
   const int ns_aa = std::max(1, (int)pt->ns_aa);
   for (int s = 0; s < ns_aa; s++) {
     if (!continueRaytracing) break; // stop() was called
-    render(view, cam, gpu_buffers);
+    optix_render(optix, view, cam, gpu_buffers); // UNREVIEWED CLAUDE CODE
     fprintf(stdout, "\r[PathTracer] Progress: %5.1f%% (%d/%d spp)",
             100.0 * (s+1) / ns_aa, (s+1), ns_aa);
     fflush(stdout);
