@@ -2,6 +2,7 @@
 #define CGL_RAYTRACER_H
 
 #include <stack>
+#include <chrono>
 #include <thread>
 #include <atomic>
 #include <mutex>
@@ -173,6 +174,20 @@ public:
    */
   void start_raytracing();
 
+  /**
+   * Live (interactive) mode, GPU only (UNREVIEWED CLAUDE CODE). From READY,
+   * renders a few samples every displayed frame on the calling (GUI) thread,
+   * accumulating while the camera is still. stop_live() leaves it, keeping the
+   * last image as a finished render (DONE).
+   */
+  void start_live();
+  void stop_live();
+  bool is_live() const { return state == LIVE; }
+  /** The camera moved: the next live frame starts accumulating from zero. */
+  void live_camera_moved() { live_reset = true; }
+  /** Turn the OptiX denoiser on / off (takes effect on the next frame). */
+  void toggle_denoise();
+
   void render_to_file(std::string filename, size_t x, size_t y, size_t dx, size_t dy);
 
   void raytrace_cell(ImageBuffer& buffer);
@@ -238,8 +253,14 @@ public:
     READY,              ///< initialized ready to do stuff
     VISUALIZE,          ///< visualizing BVH accelerator aggregate
     RENDERING,          ///< started but not completed raytracing
-    DONE                ///< started and completed raytracing
+    DONE,               ///< started and completed raytracing
+    LIVE                ///< interactive GPU rendering, one batch per frame
   };
+
+  /** Copies -s, -m, -l, -a etc. into gpu_scene before a GPU render. */
+  void sync_gpu_settings();
+  /** One live-mode frame: trace, denoise, tone map, draw (GUI thread). */
+  void live_frame();
 
   PathTracer *pt;
 
@@ -255,6 +276,14 @@ public:
   std::thread gpu_thread;        ///< runs raytrace_gpu(); joined by stop()
   GPUOptixState* optix = nullptr; ///< owned; created by set_gpu_scene (UNREVIEWED CLAUDE CODE)
   bool denoise = false;           ///< -D: show / save the OptiX-denoised image
+
+  // Live mode //
+  bool live_reset = true;         ///< camera moved: restart accumulation next frame
+  bool live_show = true;          ///< frameBuffer needs a re-tone-map
+  int live_spp = 0;               ///< samples per pixel since the camera last moved
+  double live_ms_per_spp = 0.0;   ///< smoothed tracing cost of one sample per pixel
+  int live_stats_frames = 0;      ///< frames since the last status line
+  std::chrono::steady_clock::time_point live_stats_timer;
 
   // Integration state //
 

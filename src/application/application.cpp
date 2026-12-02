@@ -150,6 +150,8 @@ void Application::update_style() {
 }
 
 void Application::render() {
+  if (mode == RENDER_MODE && renderer->is_live())
+    update_fly_camera();
   update_gl_camera();
   switch (mode) {
     case EDIT_MODE:
@@ -383,8 +385,32 @@ GLScene::SceneObject *Application::init_polymesh(
   return new GLScene::Mesh(polymesh, transform);
 }
 
+// Live mode: move the camera by the WASD / Q / E keys held down, scaled by
+// the time since the last frame so speed doesn't depend on the frame rate.
+// (UNREVIEWED CLAUDE CODE)
+void Application::update_fly_camera() {
+  auto now = std::chrono::steady_clock::now();
+  double dt = std::chrono::duration<double>(now - last_fly_update).count();
+  last_fly_update = now;
+  dt = std::min(dt, 0.1); // after a stall, don't jump far
+
+  // GLFW key codes for letters are their uppercase ASCII values
+  double right = (key_held['D'] ? 1 : 0) - (key_held['A'] ? 1 : 0);
+  double forward = (key_held['W'] ? 1 : 0) - (key_held['S'] ? 1 : 0);
+  double up = (key_held['E'] ? 1 : 0) - (key_held['Q'] ? 1 : 0);
+  if (right == 0 && forward == 0 && up == 0)
+    return;
+
+  const bool fast = key_held[340] || key_held[344]; // GLFW_KEY_LEFT_SHIFT / RIGHT_SHIFT
+  const double step = fly_speed * (fast ? 4.0 : 1.0) * dt;
+  camera.fly(right * step, up * step, forward * step);
+  renderer->live_camera_moved();
+}
+
 void Application::set_scroll_rate() {
   scroll_rate = canonical_view_distance / 10;
+  // Live mode: cross a quarter of the scene's view distance per second
+  fly_speed = canonical_view_distance / 4;
 }
 
 void Application::init_material(MaterialInfo& material) {
@@ -414,6 +440,12 @@ void Application::scroll_event(float offset_x, float offset_y) {
       camera.move_forward(-offset_y * scroll_rate);
       break;
     case RENDER_MODE:
+      if (renderer->is_live()) {
+        // Live mode: the wheel sets the fly speed
+        fly_speed *= pow(1.25, offset_y);
+        fprintf(stdout, "\n[Live] Fly speed %.3g units/s\n", fly_speed);
+        fflush(stdout);
+      }
       break;
   }
 }
@@ -450,10 +482,49 @@ void Application::mouse_event(int key, int event, unsigned char mods) {
 }
 
 void Application::keyboard_event(int key, int event, unsigned char mods) {
+  // Held keys for live mode's fly controls (presses, repeats and releases
+  // all arrive here)
+  if (key >= 0 && key < (int)(sizeof(key_held) / sizeof(key_held[0]))) {
+    if (event == EVENT_PRESS) key_held[key] = true;
+    else if (event == EVENT_RELEASE) key_held[key] = false;
+  }
+
+  // Live mode keys (UNREVIEWED CLAUDE CODE). WASD / Q / E / Shift are read
+  // every frame from key_held by update_fly_camera, so they aren't here.
+  if (mode == RENDER_MODE && renderer->is_live()) {
+    if (event != EVENT_PRESS) return;
+    switch (key) {
+      case 'F': // leave live mode, keeping the last image
+        renderer->stop_live();
+        break;
+      case 'R': // full-quality render from the current view
+        renderer->stop();
+        renderer->start_raytracing();
+        break;
+      case 'G':
+        renderer->toggle_denoise();
+        break;
+      case ' ':
+        reset_camera();
+        renderer->live_camera_moved();
+        break;
+      // exposure / tone curve: same as in a finished render
+      case 'Z': case 'X': case 'T': case 'N': case 'M':
+        renderer->key_press(key);
+        break;
+    }
+    return;
+  }
+
   switch (mode) {
     case RENDER_MODE:
       if (event == EVENT_PRESS) {
         switch (key) {
+          case 'f': case 'F': // fly around in live mode (GPU)
+            renderer->stop();
+            renderer->start_live();
+            last_fly_update = std::chrono::steady_clock::now();
+            break;
           case 'e': case 'E':
             to_edit_mode();
             break;
@@ -603,7 +674,7 @@ void Application::mouse_released(e_mouse_button b) {
       }
       break;
     case RIGHT:
-      if (mode == RENDER_MODE) {
+      if (mode == RENDER_MODE && !renderer->is_live()) {
         renderer->autofocus(Vector2D(mouseX, screenH - mouseY));
         renderer->stop();
         renderer->start_raytracing();
@@ -621,6 +692,15 @@ void Application::mouse_released(e_mouse_button b) {
   When in visualization mode, rotate.
 */
 void Application::mouse1_dragged(float x, float y) {
+  if (mode == RENDER_MODE && renderer->is_live()) {
+    // Live mode: look around from where the camera is (same angle scale as
+    // the orbit drag below)
+    float dx = (x - mouseX);
+    float dy = (y - mouseY);
+    camera.look_by(-dy * (PI / screenH), -dx * (PI / screenW));
+    renderer->live_camera_moved();
+    return;
+  }
   if (mode == RENDER_MODE) {
     renderer->cell_br = Vector2D(x, screenH - y);
     return;

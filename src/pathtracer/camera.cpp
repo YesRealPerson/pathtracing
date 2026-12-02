@@ -118,6 +118,34 @@ void Camera::rotate_by(const double dPhi, const double dTheta) {
 }
 
 /**
+ * First-person translation: camera and target move together, so the view
+ * direction doesn't change.
+ */
+void Camera::fly(const double right, const double up, const double forward) {
+  // c2w[2] points from the target back to the camera, so the view direction
+  // is -c2w[2]; c2w[0] is the screen's x axis
+  const Vector3D d = c2w[0] * right + Vector3D(0, 1, 0) * up - c2w[2] * forward;
+  pos += d;
+  targetPos += d;
+}
+
+/**
+ * First-person look: same (phi, theta) update as rotate_by, but the camera
+ * position stays put and the target moves around it instead.
+ */
+void Camera::look_by(const double dPhi, const double dTheta) {
+  // Stay a little away from straight up / down, where the up vector flips
+  phi = clamp(phi + dPhi, 0.01, (double) PI - 0.01);
+  theta += dTheta;
+  const double sinPhi = sin(phi);
+  const Vector3D dirToCamera(r * sinPhi * sin(theta),
+                             r * cos(phi),
+                             r * sinPhi * cos(theta));
+  targetPos = pos - dirToCamera;
+  compute_position(); // rebuilds c2w; pos = targetPos + dirToCamera is unchanged
+}
+
+/**
  * This function computes the camera position, basis vectors, and the view matrix
  */
 void Camera::compute_position() {
