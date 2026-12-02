@@ -131,6 +131,16 @@ struct GPUOptixState {
   int *d_sphere_prim_ids = nullptr;   // sphere GAS index   -> scene.primitives index
 
   OptixLaunchParams *d_params = nullptr;
+
+  // AI denoiser (optix_denoise). Created on first use; its memory is sized
+  // for one resolution, so it is set up again when the size changes.
+  OptixDenoiser denoiser = nullptr;
+  int dn_w = 0, dn_h = 0;
+  CUdeviceptr dn_state = 0, dn_scratch = 0;
+  size_t dn_state_size = 0, dn_scratch_size = 0;
+  // Averaged inputs and the output, one Vector3D (3 floats) per pixel
+  Vector3D *dn_color = nullptr, *dn_albedo = nullptr, *dn_normal = nullptr,
+           *dn_output = nullptr;
 };
 
 static void log_callback(unsigned int level, const char *tag, const char *message, void *)
@@ -306,10 +316,27 @@ static void free_scene(GPUOptixState *s)
   s->d_sphere_prim_ids = nullptr;
 }
 
+static void free_denoiser_buffers(GPUOptixState *s)
+{
+  cudaFree((void *)s->dn_state);
+  cudaFree((void *)s->dn_scratch);
+  cudaFree(s->dn_color);
+  cudaFree(s->dn_albedo);
+  cudaFree(s->dn_normal);
+  cudaFree(s->dn_output);
+  s->dn_state = s->dn_scratch = 0;
+  s->dn_state_size = s->dn_scratch_size = 0;
+  s->dn_color = s->dn_albedo = s->dn_normal = s->dn_output = nullptr;
+  s->dn_w = s->dn_h = 0;
+}
+
 void optix_destroy(GPUOptixState *s)
 {
   if (!s)
     return;
+  free_denoiser_buffers(s);
+  if (s->denoiser)
+    optixDenoiserDestroy(s->denoiser);
   free_scene(s);
   cudaFree(s->d_params);
   cudaFree((void *)s->d_raygen_record);
@@ -540,6 +567,8 @@ void optix_render(GPUOptixState *s, const GPUSceneView &scene,
   params.accum = buf.d_out;
   params.s12 = buf.s12;
   params.converge = buf.converge;
+  params.albedo_accum = buf.albedo;
+  params.normal_accum = buf.normal;
   params.states = buf.states;
   params.w = buf.w;
   params.h = buf.h;
@@ -553,6 +582,118 @@ void optix_render(GPUOptixState *s, const GPUSceneView &scene,
                           sizeof(OptixLaunchParams), &s->sbt, buf.w, buf.h, 1));
   CUDA_CHECK(cudaGetLastError());
   CUDA_CHECK(cudaDeviceSynchronize());
+}
+
+// ---------------------------------------------------------------------------
+// Denoiser
+// ---------------------------------------------------------------------------
+
+// The render buffers hold per-pixel sums, and adaptive sampling stops pixels
+// at different sample counts (s12.z), so divide each pixel by its own count
+// to get the averages the denoiser expects. The averaged normal is made unit
+// length again (averaging normals across an edge shortens them).
+__global__ void average_for_denoiser(const Vector3D *color_sum, const Vector3D *albedo_sum,
+                                     const Vector3D *normal_sum, const Vector3D *s12,
+                                     Vector3D *color, Vector3D *albedo, Vector3D *normal,
+                                     int pixels)
+{
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= pixels)
+    return;
+  float n = s12[i].z;
+  float inv = n > 0.f ? 1.f / n : 0.f;
+  color[i] = color_sum[i] * inv;
+  albedo[i] = albedo_sum[i] * inv;
+  Vector3D nrm = normal_sum[i];
+  float len = nrm.norm();
+  normal[i] = len > 0.f ? nrm / len : Vector3D(0.f);
+}
+
+// Creates the denoiser on first use and (re)allocates its memory for w x h
+static void ensure_denoiser(GPUOptixState *s, int w, int h)
+{
+  if (!s->denoiser)
+  {
+    // AOV is OptiX's current general-purpose model (HDR/LDR are deprecated
+    // aliases of it). With it, the normal guide is in world space.
+    OptixDenoiserOptions options = {};
+    options.guideAlbedo = 1;
+    options.guideNormal = 1;
+    OPTIX_CHECK(optixDenoiserCreate(s->context, OPTIX_DENOISER_MODEL_KIND_AOV, &options,
+                                    &s->denoiser));
+  }
+  if (s->dn_w == w && s->dn_h == h)
+    return;
+
+  free_denoiser_buffers(s);
+  // The denoiser tells us how much memory it needs at this resolution:
+  // state (kept between calls) and scratch (temporary, during a call)
+  OptixDenoiserSizes sizes;
+  OPTIX_CHECK(optixDenoiserComputeMemoryResources(s->denoiser, w, h, &sizes));
+  s->dn_state_size = sizes.stateSizeInBytes;
+  s->dn_scratch_size = sizes.withoutOverlapScratchSizeInBytes; // whole image, no tiles
+  CUDA_CHECK(cudaMalloc((void **)&s->dn_state, s->dn_state_size));
+  CUDA_CHECK(cudaMalloc((void **)&s->dn_scratch, s->dn_scratch_size));
+
+  size_t bytes = (size_t)w * h * sizeof(Vector3D);
+  CUDA_CHECK(cudaMalloc(&s->dn_color, bytes));
+  CUDA_CHECK(cudaMalloc(&s->dn_albedo, bytes));
+  CUDA_CHECK(cudaMalloc(&s->dn_normal, bytes));
+  CUDA_CHECK(cudaMalloc(&s->dn_output, bytes));
+
+  OPTIX_CHECK(optixDenoiserSetup(s->denoiser, 0 /* stream */, w, h, s->dn_state,
+                                 s->dn_state_size, s->dn_scratch, s->dn_scratch_size));
+  s->dn_w = w;
+  s->dn_h = h;
+}
+
+// Describes a w x h buffer of Vector3D (3 floats per pixel) to OptiX
+static OptixImage2D image_of(Vector3D *data, int w, int h)
+{
+  OptixImage2D img = {};
+  img.data = (CUdeviceptr)data;
+  img.width = w;
+  img.height = h;
+  img.pixelStrideInBytes = sizeof(Vector3D);
+  img.rowStrideInBytes = w * sizeof(Vector3D);
+  img.format = OPTIX_PIXEL_FORMAT_FLOAT3;
+  return img;
+}
+
+void optix_denoise(GPUOptixState *s, const GPURenderBuffers &buf, Vector3D *host_out)
+{
+  if (!buf.d_out || !buf.s12 || !buf.albedo || !buf.normal)
+    return;
+  const int w = buf.w, h = buf.h, pixels = w * h;
+  ensure_denoiser(s, w, h);
+
+  // 1. Average the sums (color is linear HDR radiance, before exposure /
+  //    tone mapping, which is what the denoiser was trained on)
+  average_for_denoiser<<<(pixels + 255) / 256, 256>>>(buf.d_out, buf.albedo, buf.normal,
+                                                      buf.s12, s->dn_color, s->dn_albedo,
+                                                      s->dn_normal, pixels);
+  CUDA_CHECK(cudaGetLastError());
+
+  // 2. Denoise. One layer (the color image) plus the albedo + normal guides.
+  OptixDenoiserLayer layer = {};
+  layer.input = image_of(s->dn_color, w, h);
+  layer.output = image_of(s->dn_output, w, h);
+
+  OptixDenoiserGuideLayer guides = {};
+  guides.albedo = image_of(s->dn_albedo, w, h);
+  guides.normal = image_of(s->dn_normal, w, h);
+
+  // hdrIntensity / hdrAverageColor left null: OptiX measures the image's
+  // brightness itself. blendFactor 0 = fully denoised.
+  OptixDenoiserParams params = {};
+  OPTIX_CHECK(optixDenoiserInvoke(s->denoiser, 0 /* stream */, &params, s->dn_state,
+                                  s->dn_state_size, &guides, &layer, 1 /* layers */,
+                                  0, 0 /* input offset (for tiling) */, s->dn_scratch,
+                                  s->dn_scratch_size));
+
+  // 3. Copy the result back (already averaged, like render_readback's output)
+  CUDA_CHECK(cudaMemcpy(host_out, s->dn_output, (size_t)pixels * sizeof(Vector3D),
+                        cudaMemcpyDeviceToHost));
 }
 
 } // namespace CGL

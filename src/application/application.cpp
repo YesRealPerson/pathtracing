@@ -41,6 +41,7 @@ Application::Application(AppConfig config, bool gl) {
   renderer->set_exposure(config.pathtracer_exposure_ev);
   renderer->set_filmic(config.pathtracer_filmic);
   renderer->set_white(config.pathtracer_white);
+  renderer->set_denoise(config.pathtracer_denoise);
   filename = config.pathtracer_filename;
 }
 

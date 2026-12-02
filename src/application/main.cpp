@@ -36,6 +36,7 @@ void usage(const char *binaryName) {
   printf("  -d  <FLOAT>      The focal distance\n");
   printf("  -x  <FLOAT>      Exposure in stops (image scaled by 2^x, default 0)\n");
   printf("  -T               Filmic (ACES) tone mapping instead of clipping\n");
+  printf("  -D               Denoise the result (OptiX AI denoiser)\n");
   printf("  -W  <WHITE>      Highlight compression: brightness WHITE (after\n"
          "                   exposure) maps to white, hue kept. 0 = off\n");
   printf("  -f  <FILENAME>   Image (.png) file to save output to in windowless "
@@ -128,9 +129,12 @@ int main(int argc, char **argv) {
       config.pathtracer_accumulate_bounces = settings.pathtracer_accumulate_bounces;
     }
   } else {
-    while ((opt = getopt(argc, argv, "s:l:t:m:o:e:h:H:f:r:c:b:d:a:p:x:TW:")) !=
+    while ((opt = getopt(argc, argv, "s:l:t:m:o:e:h:H:f:r:c:b:d:a:p:x:TW:D")) !=
            -1) { // for each option...
       switch (opt) {
+      case 'D':
+        config.pathtracer_denoise = true;
+        break;
       case 'x':
         config.pathtracer_exposure_ev = (float)atof(optarg);
         break;

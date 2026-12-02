@@ -26,6 +26,11 @@ void optix_build_accel(GPUOptixState *state, const GPUSceneView &scene);
 void optix_render(GPUOptixState *state, const GPUSceneView &scene,
                   const GPUCamera cam, GPURenderBuffers &buf);
 
+// Runs the OptiX AI denoiser on what buf has accumulated so far, guided by
+// the first-hit albedo and normal, and writes w*h averaged, denoised pixels
+// to host_out. A drop-in replacement for render_readback.
+void optix_denoise(GPUOptixState *state, const GPURenderBuffers &buf, Vector3D *host_out);
+
 } // namespace CGL
 
 #endif // CGL_GPU_OPTIX_H

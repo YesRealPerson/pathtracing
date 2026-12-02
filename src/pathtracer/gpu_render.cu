@@ -63,10 +63,16 @@ namespace CGL
       CUDA_CALL(cudaFree(buf.s12));
     if (buf.converge)
       CUDA_CALL(cudaFree(buf.converge));
+    if (buf.albedo)
+      CUDA_CALL(cudaFree(buf.albedo));
+    if (buf.normal)
+      CUDA_CALL(cudaFree(buf.normal));
     buf.states = nullptr;
     buf.d_out = nullptr;
     buf.s12 = nullptr;
     buf.converge = nullptr;
+    buf.albedo = nullptr;
+    buf.normal = nullptr;
     buf.w = buf.h = 0;
   }
 
@@ -82,6 +88,8 @@ namespace CGL
       CUDA_CALL(cudaMemset(buf.d_out, 0, pixels * sizeof(Vector3D)));
       CUDA_CALL(cudaMemset(buf.s12, 0, pixels * sizeof(Vector3D)));
       CUDA_CALL(cudaMemset(buf.converge, 0, pixels * sizeof(bool)));
+      CUDA_CALL(cudaMemset(buf.albedo, 0, pixels * sizeof(Vector3D)));
+      CUDA_CALL(cudaMemset(buf.normal, 0, pixels * sizeof(Vector3D)));
       return;
     }
 
@@ -93,6 +101,10 @@ namespace CGL
     CUDA_CALL(cudaMemset(buf.s12, 0, pixels * sizeof(Vector3D)));
     CUDA_CALL(cudaMalloc(&buf.converge, pixels * sizeof(bool)));
     CUDA_CALL(cudaMemset(buf.converge, 0, pixels * sizeof(bool)));
+    CUDA_CALL(cudaMalloc(&buf.albedo, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMemset(buf.albedo, 0, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMalloc(&buf.normal, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMemset(buf.normal, 0, pixels * sizeof(Vector3D)));
     buf.w = w;
     buf.h = h;
 

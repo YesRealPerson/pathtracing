@@ -401,10 +401,17 @@ namespace CGL
   // One camera sample for pixel (x, y), traced through up to max_ray_depth
   // bounces. This is the old render_kernel body, minus the thread-index and
   // RNG-state bookkeeping, which __raygen__render does.
+  //
+  // first_albedo / first_normal (optional) receive the denoiser's guide values:
+  // the albedo and world-space shading normal of the surface the camera ray
+  // hits first, or 0 if it hits nothing. They tell the denoiser where edges
+  // and texture detail are, so it doesn't blur them away with the noise.
   template <class Tracer>
   __device__ inline Vector3D trace_pixel(const GPUSceneView &scene, const Tracer &tracer,
                                          const GPUCamera &cam, int x, int y, int w, int h,
-                                         curandStatePhilox4_32_10_t *rng)
+                                         curandStatePhilox4_32_10_t *rng,
+                                         Vector3D *first_albedo = nullptr,
+                                         Vector3D *first_normal = nullptr)
   {
     float xOfst = curand_uniform(rng);
     float yOfst = curand_uniform(rng);
@@ -413,6 +420,8 @@ namespace CGL
     Vector3D L_out = Vector3D(0.f);
     GPUIntersect hit;
     Vector3D fr = Vector3D(1.f);
+    if (first_albedo) *first_albedo = Vector3D(0.f);
+    if (first_normal) *first_normal = Vector3D(0.f);
 
     while (depth > 0)
     {
@@ -420,6 +429,18 @@ namespace CGL
         break;
 
       const GPUShade shade = shade_hit(scene, hit);
+      if (depth == scene.max_ray_depth)
+      {
+        // Denoiser guides. Lights have no albedo, so use their color clamped
+        // to [0, 1] instead (what NVIDIA recommends for emitters).
+        if (first_albedo)
+          *first_albedo = shade.emitter_only
+                              ? Vector3D(fminf(shade.emission.x, 1.f), fminf(shade.emission.y, 1.f),
+                                         fminf(shade.emission.z, 1.f))
+                              : shade.albedo;
+        if (first_normal)
+          *first_normal = hit.n;
+      }
       if (scene.debug_albedo)
       {
         L_out = shade.albedo; // texture debugging: base color, no lighting

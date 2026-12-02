@@ -152,9 +152,13 @@ extern "C" __global__ void __raygen__render()
     return;
 
   curandStatePhilox4_32_10_t rng = lp().states[id];
+  Vector3D albedo, normal;
   Vector3D L_out = trace_pixel(lp().scene, OptixTracer{}, lp().cam,
-                               x, y, lp().w, lp().h, &rng);
+                               x, y, lp().w, lp().h, &rng, &albedo, &normal);
   lp().accum[id] += L_out;
+  // Denoiser guides: summed per sample like accum, averaged in optix_denoise
+  lp().albedo_accum[id] += albedo;
+  lp().normal_accum[id] += normal;
 
   // Adaptive sampling: track (s1, s2, # samples) of the illuminance and stop
   // the pixel once the 95% confidence interval is within maxTolerance.

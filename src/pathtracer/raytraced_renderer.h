@@ -120,6 +120,11 @@ public:
   void set_filmic(bool on) { pt->filmic = on; }
 
   /**
+   * Run the OptiX AI denoiser on the GPU render before display / saving (-D).
+   */
+  void set_denoise(bool on) { denoise = on; }
+
+  /**
    * Highlight compression white point (-W): brightness at this value maps to
    * white and brighter values roll off smoothly, hue kept. 0 = off.
    */
@@ -249,6 +254,7 @@ public:
   GPURenderBuffers gpu_buffers;  ///< owned; device frame buffer + RNG states
   std::thread gpu_thread;        ///< runs raytrace_gpu(); joined by stop()
   GPUOptixState* optix = nullptr; ///< owned; created by set_gpu_scene (UNREVIEWED CLAUDE CODE)
+  bool denoise = false;           ///< -D: show / save the OptiX-denoised image
 
   // Integration state //
 

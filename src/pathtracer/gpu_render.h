@@ -17,6 +17,10 @@ struct GPURenderBuffers {
   Vector3D *d_out = nullptr;                  // device frame buffer
   Vector3D *s12 = nullptr;                    // per pixel (s1, s2, # samples)
   bool *converge = nullptr;                   // per pixel: adaptive sampling done
+  // Denoiser guides, summed like d_out (one value per sample): the albedo and
+  // the shading normal of the surface each camera ray hit first
+  Vector3D *albedo = nullptr;
+  Vector3D *normal = nullptr;
   int w = 0, h = 0;
 };
 

@@ -346,6 +346,14 @@ void RaytracedRenderer::raytrace_gpu() {
   const GPUCamera cam = camera->to_gpu();
   const int ns_aa = std::max(1, (int)pt->ns_aa);
 
+  // Copies the image so far into sampleBuffer, denoised if -D is on
+  auto readback = [&]() {
+    if (denoise)
+      optix_denoise(optix, gpu_buffers, pt->sampleBuffer.data.data());
+    else
+      render_readback(gpu_buffers, pt->sampleBuffer.data.data());
+  };
+
   Timer display;
   display.start();
 
@@ -357,7 +365,7 @@ void RaytracedRenderer::raytrace_gpu() {
     optix_render(optix, view, cam, gpu_buffers); // UNREVIEWED CLAUDE CODE
     display.stop();  // Timer::duration() is last start() -> last stop(), so stop() first
     if(display.duration() > 0.25){
-      render_readback(gpu_buffers, pt->sampleBuffer.data.data());
+      readback();
       pt->write_to_framebuffer(frameBuffer, 0, 0, w, h);
       fprintf(stdout, "\r[PathTracer] Progress: %5.1f%% (%d/%d spp)",
               100.0 * (s+1) / ns_aa, (s+1), ns_aa);
@@ -367,7 +375,15 @@ void RaytracedRenderer::raytrace_gpu() {
   }
   display.stop();
   fprintf(stdout, "\n");
-  render_readback(gpu_buffers, pt->sampleBuffer.data.data());
+  if (denoise) {
+    Timer dn;
+    dn.start();
+    readback();
+    dn.stop();
+    fprintf(stdout, "[PathTracer] Denoised with OptiX (%.4fs)\n", dn.duration());
+  } else {
+    readback();
+  }
   pt->write_to_framebuffer(frameBuffer, 0, 0, w, h);
 
   timer.stop();

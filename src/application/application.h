@@ -91,6 +91,7 @@ struct AppConfig {
   float pathtracer_exposure_ev = 0.0f; ///< -x: image exposure in stops
   bool pathtracer_filmic = false;      ///< -T: ACES filmic tone curve
   float pathtracer_white = 0.0f;       ///< -W: highlight white point (0 = off)
+  bool pathtracer_denoise = false;     ///< -D: OptiX AI denoiser on the result
 };
 
 class Application : public Renderer {
