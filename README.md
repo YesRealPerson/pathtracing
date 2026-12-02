@@ -8,6 +8,9 @@ glTF loading is purely to introduce more complex scenes because exporting from D
 <img src="./renders/rapture1.png">
 <img src="./renders/rapture2.png">
 <img src="./renders/rapture3.png">
+<img src="./renders/VoG2.png">
+<img src="./renders/dominion1.png">
+<img src="./renders/dominion3.png">
 
 # Old README, see the "pure" branch
 
