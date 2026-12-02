@@ -81,9 +81,17 @@ struct __align__(OPTIX_SBT_RECORD_ALIGNMENT) EmptyRecord {
   char header[OPTIX_SBT_RECORD_HEADER_SIZE];
 };
 
-// Hit group SBT records, one per geometry type. Each instance in the IAS
-// says which record its geometry uses (OptixInstance::sbtOffset).
-enum HitRecord { HIT_TRIANGLES = 0, HIT_SPHERES = 1, NUM_HIT_RECORDS = 2 };
+// Hit group SBT records. Each instance in the IAS says where its geometry's
+// records start (OptixInstance::sbtOffset). The triangle GAS uses two
+// consecutive records and each triangle picks one with its SBT index offset:
+// opaque triangles (any-hit disabled, stays in hardware) or alpha-tested ones
+// (runs __anyhit__alpha). See optix_build_accel.
+enum HitRecord {
+  HIT_TRIANGLES = 0,       // opaque triangles
+  HIT_TRIANGLES_ALPHA = 1, // triangles whose material has an alpha mode
+  HIT_SPHERES = 2,
+  NUM_HIT_RECORDS = 3
+};
 
 // Build flags must be identical for the sphere GAS build and the built-in
 // sphere intersection module (optixBuiltinISModuleGet), so share them.
@@ -107,13 +115,14 @@ struct GPUOptixState {
   OptixProgramGroup miss_radiance_pg = nullptr;
   OptixProgramGroup miss_shadow_pg = nullptr;
   OptixProgramGroup hit_triangle_pg = nullptr;
+  OptixProgramGroup hit_triangle_alpha_pg = nullptr;
   OptixProgramGroup hit_sphere_pg = nullptr;
   OptixPipeline pipeline = nullptr;
 
   OptixShaderBindingTable sbt = {};
   CUdeviceptr d_raygen_record = 0;
   CUdeviceptr d_miss_records = 0; // [radiance, shadow]
-  CUdeviceptr d_hit_records = 0;  // [triangles, spheres]
+  CUdeviceptr d_hit_records = 0;  // indexed by HitRecord
 
   // Per scene
   AccelStructure triangle_gas, sphere_gas, ias;
@@ -189,7 +198,7 @@ GPUOptixState *optix_create()
 
   // 3. Program groups
   OptixProgramGroupOptions pg_options = {};
-  OptixProgramGroupDesc desc[5] = {};
+  OptixProgramGroupDesc desc[6] = {};
   desc[0].kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN;
   desc[0].raygen.module = s->module;
   desc[0].raygen.entryFunctionName = "__raygen__render";
@@ -199,33 +208,40 @@ GPUOptixState *optix_create()
   desc[2].kind = OPTIX_PROGRAM_GROUP_KIND_MISS;
   desc[2].miss.module = s->module;
   desc[2].miss.entryFunctionName = "__miss__shadow";
-  // A hit group = what runs when a ray hits a given kind of geometry. Both
-  // use the same closest-hit program (it checks the primitive type). No
-  // any-hit programs: all geometry is opaque.
+  // A hit group = what runs when a ray hits a given kind of geometry. All use
+  // the same closest-hit program (it checks the primitive type). Only
+  // alpha-tested triangles have an any-hit program; everything else is
+  // opaque and never leaves the hardware traversal.
   desc[3].kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP; // triangles: built-in hardware test
   desc[3].hitgroup.moduleCH = s->module;
   desc[3].hitgroup.entryFunctionNameCH = "__closesthit__radiance";
-  desc[4].kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP; // spheres: built-in sphere test
+  desc[4].kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP; // alpha-tested triangles
   desc[4].hitgroup.moduleCH = s->module;
   desc[4].hitgroup.entryFunctionNameCH = "__closesthit__radiance";
-  desc[4].hitgroup.moduleIS = s->sphere_module;
-  desc[4].hitgroup.entryFunctionNameIS = nullptr; // built-in modules have no name
+  desc[4].hitgroup.moduleAH = s->module;
+  desc[4].hitgroup.entryFunctionNameAH = "__anyhit__alpha";
+  desc[5].kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP; // spheres: built-in sphere test
+  desc[5].hitgroup.moduleCH = s->module;
+  desc[5].hitgroup.entryFunctionNameCH = "__closesthit__radiance";
+  desc[5].hitgroup.moduleIS = s->sphere_module;
+  desc[5].hitgroup.entryFunctionNameIS = nullptr; // built-in modules have no name
 
-  OptixProgramGroup pgs[5];
-  OPTIX_CHECK_LOG(optixProgramGroupCreate(s->context, desc, 5, &pg_options,
+  OptixProgramGroup pgs[6];
+  OPTIX_CHECK_LOG(optixProgramGroupCreate(s->context, desc, 6, &pg_options,
                                           log, &log_size, pgs));
   s->raygen_pg = pgs[0];
   s->miss_radiance_pg = pgs[1];
   s->miss_shadow_pg = pgs[2];
   s->hit_triangle_pg = pgs[3];
-  s->hit_sphere_pg = pgs[4];
+  s->hit_triangle_alpha_pg = pgs[4];
+  s->hit_sphere_pg = pgs[5];
 
   // 4. Pipeline. maxTraceDepth = 1: optixTrace is only called from raygen,
   // never from inside a hit/miss program, so traces never nest.
   OptixPipelineLinkOptions link_options = {};
   link_options.maxTraceDepth = 1;
   OPTIX_CHECK_LOG(optixPipelineCreate(s->context, &pipeline_options, &link_options,
-                                      pgs, 5, log, &log_size, &s->pipeline));
+                                      pgs, 6, log, &log_size, &s->pipeline));
 
   OptixStackSizes stack_sizes = {};
   for (OptixProgramGroup pg : pgs)
@@ -242,6 +258,7 @@ GPUOptixState *optix_create()
   OPTIX_CHECK(optixSbtRecordPackHeader(s->miss_radiance_pg, &miss_records[0]));
   OPTIX_CHECK(optixSbtRecordPackHeader(s->miss_shadow_pg, &miss_records[1]));
   OPTIX_CHECK(optixSbtRecordPackHeader(s->hit_triangle_pg, &hit_records[HIT_TRIANGLES]));
+  OPTIX_CHECK(optixSbtRecordPackHeader(s->hit_triangle_alpha_pg, &hit_records[HIT_TRIANGLES_ALPHA]));
   OPTIX_CHECK(optixSbtRecordPackHeader(s->hit_sphere_pg, &hit_records[HIT_SPHERES]));
 
   CUDA_CHECK(cudaMalloc((void **)&s->d_raygen_record, sizeof(raygen_record)));
@@ -303,6 +320,7 @@ void optix_destroy(GPUOptixState *s)
   optixProgramGroupDestroy(s->miss_radiance_pg);
   optixProgramGroupDestroy(s->miss_shadow_pg);
   optixProgramGroupDestroy(s->hit_triangle_pg);
+  optixProgramGroupDestroy(s->hit_triangle_alpha_pg);
   optixProgramGroupDestroy(s->hit_sphere_pg);
   optixModuleDestroy(s->module);
   optixModuleDestroy(s->sphere_module);
@@ -384,8 +402,18 @@ void optix_build_accel(GPUOptixState *s, const GPUSceneView &scene)
   CUDA_CHECK(cudaMemcpy(prims.data(), scene.primitives,
                         sizeof(GPUPrimitive) * prims.size(), cudaMemcpyDeviceToHost));
 
+  // Materials, to see which triangles need the alpha test
+  std::vector<GPUBSDF> bsdfs(scene.num_bsdfs);
+  if (!bsdfs.empty())
+    CUDA_CHECK(cudaMemcpy(bsdfs.data(), scene.bsdfs,
+                          sizeof(GPUBSDF) * bsdfs.size(), cudaMemcpyDeviceToHost));
+
   std::vector<float3> triangle_vertices; // 3 per triangle
   std::vector<int> triangle_prim_ids;
+  // Per triangle: 0 = opaque record, 1 = alpha-tested record (added to the
+  // instance's sbtOffset, so HIT_TRIANGLES or HIT_TRIANGLES_ALPHA)
+  std::vector<unsigned int> triangle_sbt_index;
+  bool any_alpha = false;
   std::vector<float3> sphere_centers;
   std::vector<float> sphere_radii;
   std::vector<int> sphere_prim_ids;
@@ -396,6 +424,10 @@ void optix_build_accel(GPUOptixState *s, const GPUSceneView &scene)
       triangle_vertices.push_back(make_float3(p.b.x, p.b.y, p.b.z));
       triangle_vertices.push_back(make_float3(p.c.x, p.c.y, p.c.z));
       triangle_prim_ids.push_back(i);
+      bool alpha = p.bsdf_id >= 0 && p.bsdf_id < (int)bsdfs.size() &&
+                   bsdfs[p.bsdf_id].alpha_mode != GPU_ALPHA_OPAQUE;
+      triangle_sbt_index.push_back(alpha ? 1u : 0u);
+      any_alpha |= alpha;
     } else if (p.type == GPU_PRIM_SPHERE) {
       sphere_centers.push_back(make_float3(p.a.x, p.a.y, p.a.z)); // see Sphere::createGPU
       sphere_radii.push_back(p.b.x);
@@ -404,8 +436,12 @@ void optix_build_accel(GPUOptixState *s, const GPUSceneView &scene)
   }
 
   // DISABLE_ANYHIT: geometry is opaque, so OptiX never needs to call an
-  // any-hit program and can stay entirely in hardware during traversal
+  // any-hit program and can stay entirely in hardware during traversal.
+  // Alpha-tested triangles (the second triangle record) leave it off so
+  // __anyhit__alpha runs for them.
   unsigned int geometry_flags[1] = {OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT};
+  unsigned int triangle_flags[2] = {OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT,
+                                    OPTIX_GEOMETRY_FLAG_NONE};
   std::vector<OptixInstance> instances;
 
   // Identity transform (row-major 3x4): the instances sit where the geometry is
@@ -431,11 +467,22 @@ void optix_build_accel(GPUOptixState *s, const GPUSceneView &scene)
     input.triangleArray.vertexStrideInBytes = sizeof(float3);
     input.triangleArray.numVertices = (unsigned int)triangle_vertices.size();
     input.triangleArray.vertexBuffers = &vertex_buffer;
-    input.triangleArray.flags = geometry_flags;
-    input.triangleArray.numSbtRecords = 1;
+    input.triangleArray.flags = triangle_flags;
+    unsigned int *d_sbt_index = nullptr;
+    if (any_alpha) {
+      d_sbt_index = upload_vector(triangle_sbt_index);
+      input.triangleArray.numSbtRecords = 2;
+      input.triangleArray.sbtIndexOffsetBuffer = (CUdeviceptr)d_sbt_index;
+      input.triangleArray.sbtIndexOffsetSizeInBytes = sizeof(unsigned int);
+      input.triangleArray.sbtIndexOffsetStrideInBytes = sizeof(unsigned int);
+    } else {
+      input.triangleArray.numSbtRecords = 1; // all opaque
+    }
 
     s->triangle_gas = build_accel(s->context, input, GAS_BUILD_FLAGS, true);
     CUDA_CHECK(cudaFree(d_vertices)); // the GAS keeps its own copy
+    if (d_sbt_index)
+      CUDA_CHECK(cudaFree(d_sbt_index));
     s->d_triangle_prim_ids = upload_vector(triangle_prim_ids);
     add_instance(s->triangle_gas, HIT_TRIANGLES);
   }

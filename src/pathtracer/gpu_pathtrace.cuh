@@ -211,6 +211,73 @@ namespace CGL
     return (c00 * (1.f - ax) + c10 * ax) * (1.f - ay) + (c01 * (1.f - ax) + c11 * ax) * ay;
   }
 
+  // ---- Alpha (cut-out) testing ------------------------------------------------
+
+  // Bilinear lookup of a texture's alpha channel (stored linear, 0..255).
+  __device__ inline float sample_alpha(const GPUSceneView &scene, const GPUTexRef &ref,
+                                       float u, float v)
+  {
+    const GPUTexture &tex = scene.textures[ref.tex];
+    float tu = ref.m[0] * u + ref.m[1] * v + ref.m[2];
+    float tv = ref.m[3] * u + ref.m[4] * v + ref.m[5];
+    if (!isfinite(tu) || !isfinite(tv))
+      return 1.f;
+    float x = tu * tex.w - 0.5f, y = tv * tex.h - 0.5f;
+    float fx = floorf(x), fy = floorf(y);
+    float ax = x - fx, ay = y - fy;
+    int ix = (int)fmodf(fx, (float)(tex.w * 1024)), iy = (int)fmodf(fy, (float)(tex.h * 1024));
+    int x0 = wrap_texel(ix, tex.w, tex.wrap_s), x1 = wrap_texel(ix + 1, tex.w, tex.wrap_s);
+    int y0 = wrap_texel(iy, tex.h, tex.wrap_t), y1 = wrap_texel(iy + 1, tex.h, tex.wrap_t);
+    const uint32_t *px = scene.texels + tex.offset;
+    float a00 = (float)(px[(size_t)y0 * tex.w + x0] >> 24);
+    float a10 = (float)(px[(size_t)y0 * tex.w + x1] >> 24);
+    float a01 = (float)(px[(size_t)y1 * tex.w + x0] >> 24);
+    float a11 = (float)(px[(size_t)y1 * tex.w + x1] >> 24);
+    return ((a00 * (1.f - ax) + a10 * ax) * (1.f - ay) + (a01 * (1.f - ax) + a11 * ax) * ay) *
+           (1.f / 255.f);
+  }
+
+  __device__ inline uint32_t hash_u32(uint32_t x)
+  {
+    x ^= x >> 16; x *= 0x7feb352du;
+    x ^= x >> 15; x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+  }
+
+  // True if this candidate hit falls on a transparent texel and the ray should
+  // pass through. Run by __anyhit__alpha (optix_programs.cu) for triangles
+  // whose material has an alpha mode. (b1, b2) are the hit's barycentrics and
+  // (o, d) the ray. BLEND uses a hash of the ray and triangle as its random
+  // number: every query with the same ray (closest hit or shadow) agrees, and
+  // jittered camera rays / new bounce directions average to the coverage.
+  __device__ inline bool alpha_skips_hit(const GPUSceneView &scene, const GPUPrimitive &p,
+                                         int prim_id, const Vector3D &o, const Vector3D &d,
+                                         float b1, float b2)
+  {
+    const GPUBSDF &b = scene.bsdfs[p.bsdf_id];
+    if (b.alpha_mode == GPU_ALPHA_OPAQUE)
+      return false;
+    float alpha = b.alpha_factor;
+    if (b.base_tex.tex >= 0)
+    {
+      const float a = 1.f - b1 - b2;
+      alpha *= sample_alpha(scene, b.base_tex, a * p.ta.u + b1 * p.tb.u + b2 * p.tc.u,
+                            a * p.ta.v + b1 * p.tb.v + b2 * p.tc.v);
+    }
+    if (b.alpha_mode == GPU_ALPHA_MASK)
+      return alpha < b.alpha_cutoff;
+    if (alpha >= 1.f)
+      return false;
+    uint32_t h = hash_u32((uint32_t)prim_id * 0x9e3779b9u);
+    h = hash_u32(h ^ __float_as_uint(o.x));
+    h = hash_u32(h ^ __float_as_uint(o.y));
+    h = hash_u32(h ^ __float_as_uint(o.z));
+    h = hash_u32(h ^ __float_as_uint(d.x));
+    h = hash_u32(h ^ __float_as_uint(d.y) ^ (__float_as_uint(d.z) << 7));
+    return (h >> 8) * (1.f / 16777216.f) >= alpha;
+  }
+
   // ---- Materials -------------------------------------------------------------
 
   // A BSDF evaluated at one hit point (textures applied).

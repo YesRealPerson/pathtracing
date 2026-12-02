@@ -68,7 +68,7 @@ namespace CGL
       optixTrace(lp().handle, to_float3(r.o), to_float3(r.d),
                  r.min_t, r.max_t, 0.f /* rayTime */,
                  OptixVisibilityMask(255),
-                 OPTIX_RAY_FLAG_DISABLE_ANYHIT,
+                 OPTIX_RAY_FLAG_NONE, // any-hit only runs on alpha-tested triangles
                  0 /* SBT offset */, 1 /* SBT stride */, 0 /* miss index: radiance */,
                  p0, p1, p2, p3);
       if (p0 == MISS)
@@ -119,6 +119,8 @@ namespace CGL
     // Any hit (shadow rays). Assume occluded; __miss__shadow clears it.
     // TERMINATE_ON_FIRST_HIT stops at the first triangle found, and
     // DISABLE_CLOSESTHIT skips the closest-hit program since we only need yes/no.
+    // Hits that __anyhit__alpha ignores (transparent texels) don't count as
+    // the first hit, so light passes through cut-outs.
     __device__ bool any(GPURay r) const
     {
       if (!valid_ray(r))
@@ -128,8 +130,7 @@ namespace CGL
       optixTrace(lp().handle, to_float3(r.o), to_float3(r.d),
                  r.min_t, r.max_t, 0.f,
                  OptixVisibilityMask(255),
-                 OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT |
-                     OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT,
+                 OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT | OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT,
                  0, 1, 1 /* miss index: shadow */,
                  occluded);
       return occluded != 0;
@@ -186,7 +187,23 @@ extern "C" __global__ void __raygen__render()
   lp().states[id] = rng;
 }
 
-// Used by both hit groups (triangles and spheres)
+// Alpha-tested triangles only (HIT_TRIANGLES_ALPHA in gpu_optix.cu). Runs for
+// every candidate hit during traversal, for both closest-hit and shadow rays;
+// optixIgnoreIntersection() makes OptiX act as if the triangle wasn't there
+// at this point and keep looking.
+extern "C" __global__ void __anyhit__alpha()
+{
+  const int prim_id = lp().triangle_prim_ids[optixGetPrimitiveIndex()];
+  const GPUPrimitive &p = lp().scene.primitives[prim_id];
+  const float2 b = optixGetTriangleBarycentrics();
+  const float3 o = optixGetWorldRayOrigin();
+  const float3 d = optixGetWorldRayDirection();
+  if (alpha_skips_hit(lp().scene, p, prim_id, Vector3D(o.x, o.y, o.z),
+                      Vector3D(d.x, d.y, d.z), b.x, b.y))
+    optixIgnoreIntersection();
+}
+
+// Used by all hit groups (triangles and spheres)
 extern "C" __global__ void __closesthit__radiance()
 {
   // optixGetPrimitiveIndex() counts within this GAS only; map it back to

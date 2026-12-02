@@ -132,7 +132,8 @@ class BSDF {
   // Emission lights the scene through indirect bounces (see GPUBSDF).
   bool gpu_emission_indirect = false;
   // glTF alphaMode (GPU_ALPHA_*): coverage = gpu_alpha_factor * base_color_tex.a.
-  // (Not applied by the OptiX renderer, which has no any-hit program.)
+  // Cut-out hits are skipped during traversal by __anyhit__alpha
+  // (optix_programs.cu, see alpha_skips_hit).
   int gpu_alpha_mode = GPU_ALPHA_OPAQUE;
   float gpu_alpha_cutoff = 0.5f;
   float gpu_alpha_factor = 1.f;
