@@ -346,12 +346,17 @@ void RaytracedRenderer::raytrace_gpu() {
   const GPUCamera cam = camera->to_gpu();
   const int ns_aa = std::max(1, (int)pt->ns_aa);
 
-  // Copies the image so far into sampleBuffer, denoised if -D is on
-  auto readback = [&]() {
-    if (denoise)
-      optix_denoise(optix, gpu_buffers, pt->sampleBuffer.data.data());
-    else
-      render_readback(gpu_buffers, pt->sampleBuffer.data.data());
+  // Shows the image so far: denoised if -D is on, then tone mapped on the GPU
+  // straight into frameBuffer. Only the final 8-bit pixels come back to the
+  // CPU; the HDR image never does. Reads exposure / filmic / white each time,
+  // so key presses during a render show up at the next update.
+  auto show = [&]() {
+    const Vector3D *linear = denoise ? optix_denoise_device(optix, gpu_buffers) : nullptr;
+    GPUToneMap tm;
+    tm.scale = pt->exposure;
+    tm.filmic = pt->filmic;
+    tm.white = pt->white;
+    render_tonemap(gpu_buffers, linear, tm, frameBuffer.data.data());
   };
 
   Timer display;
@@ -365,8 +370,7 @@ void RaytracedRenderer::raytrace_gpu() {
     optix_render(optix, view, cam, gpu_buffers); // UNREVIEWED CLAUDE CODE
     display.stop();  // Timer::duration() is last start() -> last stop(), so stop() first
     if(display.duration() > 0.25){
-      readback();
-      pt->write_to_framebuffer(frameBuffer, 0, 0, w, h);
+      show();
       fprintf(stdout, "\r[PathTracer] Progress: %5.1f%% (%d/%d spp)",
               100.0 * (s+1) / ns_aa, (s+1), ns_aa);
       fflush(stdout);
@@ -375,22 +379,28 @@ void RaytracedRenderer::raytrace_gpu() {
   }
   display.stop();
   fprintf(stdout, "\n");
-  if (denoise) {
-    Timer dn;
-    dn.start();
-    readback();
-    dn.stop();
-    fprintf(stdout, "[PathTracer] Denoised with OptiX (%.4fs)\n", dn.duration());
-  } else {
-    readback();
+  {
+    Timer shown;
+    shown.start();
+    show();
+    shown.stop();
+    fprintf(stdout, "[PathTracer] %s on GPU (%.4fs)\n",
+            denoise ? "Denoised + tone mapped" : "Tone mapped", shown.duration());
   }
-  pt->write_to_framebuffer(frameBuffer, 0, 0, w, h);
 
   timer.stop();
   // Camera rays only (one per pixel per sample); shadow rays aren't counted
   double camera_rays = (double)w * h * ns_aa;
   fprintf(stdout, "[PathTracer] Done! (%.4fs, %.2f M camera rays/s)\n", timer.duration(), camera_rays / timer.duration() / 1e6);
   fflush(stdout);
+
+  // Also keep the finished HDR image on the CPU (one copy, not timed above):
+  // the exposure / filmic / white keys re-tone-map a finished render from
+  // sampleBuffer without the GPU (see the 'x' / 't' / 'n' / 'm' keys).
+  if (denoise)
+    optix_denoise(optix, gpu_buffers, pt->sampleBuffer.data.data());
+  else
+    render_readback(gpu_buffers, pt->sampleBuffer.data.data());
 
   {
     // critical section for state change

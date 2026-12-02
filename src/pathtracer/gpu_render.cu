@@ -73,6 +73,9 @@ namespace CGL
     buf.converge = nullptr;
     buf.albedo = nullptr;
     buf.normal = nullptr;
+    if (buf.rgba)
+      CUDA_CALL(cudaFree(buf.rgba));
+    buf.rgba = nullptr;
     buf.w = buf.h = 0;
   }
 
@@ -105,6 +108,7 @@ namespace CGL
     CUDA_CALL(cudaMemset(buf.albedo, 0, pixels * sizeof(Vector3D)));
     CUDA_CALL(cudaMalloc(&buf.normal, pixels * sizeof(Vector3D)));
     CUDA_CALL(cudaMemset(buf.normal, 0, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMalloc(&buf.rgba, pixels * sizeof(unsigned int)));
     buf.w = w;
     buf.h = h;
 
@@ -129,6 +133,88 @@ namespace CGL
       float n = s12[i].z; // number of samples actually taken
       host_out[i] = n > 0.f ? host_out[i] * (1.f / n) : Vector3D(0.f);
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // GPU tone mapping. Every step mirrors HDRImageBuffer::toColor and
+  // ImageBuffer::update_pixel (util/image.h), so the GPU and CPU paths give
+  // the same image; keep them in sync if one changes.
+  // ---------------------------------------------------------------------------
+
+  // Narkowicz's fit of the ACES filmic curve (maps [0, inf) to [0, 1))
+  __device__ inline float aces(float v)
+  {
+    v = fmaxf(v, 0.f);
+    return (v * (2.51f * v + 0.03f)) / (v * (2.43f * v + 0.59f) + 0.14f);
+  }
+
+  // Gamma-encode one channel and clamp to [0, 1], with the same comparisons
+  // as std::max(0, std::min(x, 1)) so NaN ends up the same as on the CPU
+  __device__ inline float encode(float v)
+  {
+    float g = powf(v, 1.f / 2.2f);
+    g = (1.f < g) ? 1.f : g;  // std::min(g, 1)
+    return (0.f < g) ? g : 0.f; // std::max(0, g)
+  }
+
+  __global__ void tonemap_kernel(const Vector3D *accum, const Vector3D *s12,
+                                 const Vector3D *linear, GPUToneMap tm,
+                                 unsigned int *rgba, int pixels)
+  {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= pixels)
+      return;
+
+    // Pixel value: already averaged, or the sum / this pixel's sample count
+    Vector3D s;
+    if (linear)
+      s = linear[i];
+    else
+    {
+      float n = s12[i].z;
+      s = n > 0.f ? accum[i] * (1.f / n) : Vector3D(0.f);
+    }
+
+    // Exposure: sqrt(2^level) with level = 1, times the -x multiplier
+    const float exposure = sqrtf(2.f) * tm.scale;
+    float lr = s.x * exposure, lg = s.y * exposure, lb = s.z * exposure;
+
+    if (tm.white > 0.f)
+    {
+      // Highlight compression (extended Reinhard on luminance), RGB scaled
+      // by the same factor so hue is kept
+      float Y = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb;
+      if (Y > 0.f)
+      {
+        float k = (1.f + Y / (tm.white * tm.white)) / (1.f + Y);
+        lr *= k; lg *= k; lb *= k;
+      }
+    }
+    if (tm.filmic)
+    {
+      lr = aces(lr); lg = aces(lg); lb = aces(lb);
+    }
+
+    // Pack like ImageBuffer::update_pixel: 0xAABBGGRR, truncating * 255
+    unsigned int r = (unsigned int)(fminf(fmaxf(encode(lr), 0.f), 1.f) * 255);
+    unsigned int g = (unsigned int)(fminf(fmaxf(encode(lg), 0.f), 1.f) * 255);
+    unsigned int b = (unsigned int)(fminf(fmaxf(encode(lb), 0.f), 1.f) * 255);
+    rgba[i] = 0xFF000000u | (b << 16) | (g << 8) | r;
+  }
+
+  void render_tonemap(GPURenderBuffers &buf, const Vector3D *linear,
+                      const GPUToneMap &tm, unsigned int *host_out)
+  {
+    if (!buf.d_out || !buf.s12 || !buf.rgba)
+      return;
+    int pixels = buf.w * buf.h;
+    tonemap_kernel<<<(pixels + 255) / 256, 256>>>(buf.d_out, buf.s12, linear, tm,
+                                                  buf.rgba, pixels);
+    CUDA_CALL(cudaGetLastError());
+    // Only the finished 8-bit image crosses to the CPU (4 bytes per pixel,
+    // instead of 2 x 12 bytes for the accumulator + sample counts)
+    CUDA_CALL(cudaMemcpy(host_out, buf.rgba, (size_t)pixels * sizeof(unsigned int),
+                         cudaMemcpyDeviceToHost));
   }
 
 } // namespace CGL

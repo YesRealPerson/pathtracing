@@ -31,6 +31,11 @@ void optix_render(GPUOptixState *state, const GPUSceneView &scene,
 // to host_out. A drop-in replacement for render_readback.
 void optix_denoise(GPUOptixState *state, const GPURenderBuffers &buf, Vector3D *host_out);
 
+// Same, but leaves the result on the GPU and returns it (a w*h device image,
+// valid until the next denoise call), e.g. to pass to render_tonemap.
+// Returns nullptr if buf isn't set up.
+const Vector3D *optix_denoise_device(GPUOptixState *state, const GPURenderBuffers &buf);
+
 } // namespace CGL
 
 #endif // CGL_GPU_OPTIX_H

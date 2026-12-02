@@ -660,10 +660,10 @@ static OptixImage2D image_of(Vector3D *data, int w, int h)
   return img;
 }
 
-void optix_denoise(GPUOptixState *s, const GPURenderBuffers &buf, Vector3D *host_out)
+const Vector3D *optix_denoise_device(GPUOptixState *s, const GPURenderBuffers &buf)
 {
   if (!buf.d_out || !buf.s12 || !buf.albedo || !buf.normal)
-    return;
+    return nullptr;
   const int w = buf.w, h = buf.h, pixels = w * h;
   ensure_denoiser(s, w, h);
 
@@ -691,8 +691,16 @@ void optix_denoise(GPUOptixState *s, const GPURenderBuffers &buf, Vector3D *host
                                   0, 0 /* input offset (for tiling) */, s->dn_scratch,
                                   s->dn_scratch_size));
 
-  // 3. Copy the result back (already averaged, like render_readback's output)
-  CUDA_CHECK(cudaMemcpy(host_out, s->dn_output, (size_t)pixels * sizeof(Vector3D),
+  return s->dn_output;
+}
+
+void optix_denoise(GPUOptixState *s, const GPURenderBuffers &buf, Vector3D *host_out)
+{
+  const Vector3D *denoised = optix_denoise_device(s, buf);
+  if (!denoised)
+    return;
+  // Copy the result back (already averaged, like render_readback's output)
+  CUDA_CHECK(cudaMemcpy(host_out, denoised, (size_t)buf.w * buf.h * sizeof(Vector3D),
                         cudaMemcpyDeviceToHost));
 }
 
