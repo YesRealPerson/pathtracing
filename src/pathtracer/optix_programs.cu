@@ -211,15 +211,25 @@ extern "C" __global__ void __raygen__render()
     s = sqrtf(s);
     float mu = s1 / n;
     float I = 1.96f * (s / sqrt(n));
-    // All samples zero so far: the CI test is 0 <= 0 and would stop a pixel
-    // whose first batch was unlucky (thin geometry, partial coverage) at
-    // black. Use the "rule of three" instead: after n zero samples the 95%
-    // upper bound on the chance of a nonzero sample is 3/n, so stop once
-    // that is within the tolerance. Truly black pixels still stop early.
-    // Relative error, but never asking for less than tol * 0.05 absolute:
-    // 5% of a near-black pixel is far below what the display can show.
-    bool done = mu > 0.f ? I <= lp().scene.maxTolerance * fmaxf(mu, 0.05f)
-                         : n * lp().scene.maxTolerance >= 3.f;
+    // Two tests, both against the same allowed error: relative, but never
+    // less than tol * 0.05 absolute (5% of a near-black pixel is far below
+    // what the display can show).
+    //  1. 95% confidence interval of the samples seen so far.
+    //  2. Light not seen yet ("rule of three"): if a kind of sample hasn't
+    //     come up in n tries, the 95% upper bound on its chance is 3/n. The
+    //     tone-mapped lum is below 1, so such samples could still add up to
+    //     3/n to the mean. The CI can't see them: a pixel lit only by rare
+    //     paths (one nearby light among hundreds, a caustic) has tiny
+    //     variance until the first one lands, and used to stop near black
+    //     after 32 samples (Dominion: 237 lit pixels left black).
+    //     All-zero pixels are the mu = 0 case of the same test.
+    //     Skipped while every camera ray has missed the scene (first-hit
+    //     normal sum still 0): those samples are just the constant sky, so
+    //     there is nothing rare to wait for.
+    const float allowed = lp().scene.maxTolerance * fmaxf(mu, 0.05f);
+    const Vector3D nsum = lp().normal_accum[id];
+    const bool all_missed = nsum.x == 0.f && nsum.y == 0.f && nsum.z == 0.f;
+    bool done = I <= allowed && (all_missed || 3.f / n <= allowed);
     if (done)
     {
       lp().converge[id] = true;

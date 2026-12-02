@@ -80,7 +80,7 @@ The behaviour is the same as `8ce8795`, in new places:
 
 - **Russian roulette** is in `trace_pixel` ([gpu_pathtrace.cuh](src/pathtracer/gpu_pathtrace.cuh)). From the third bounce on, a path continues with probability equal to its throughput's largest channel, at most 0.95, and is divided by that probability. (Originally a fixed 0.35 stop chance; changed in section 12.)
 - **Adaptive sampling** is in `__raygen__render`. It tracks the running sums (s1, s2, n) of each pixel's illuminance in `GPURenderBuffers::s12`. Every `samples_per_batch` samples it checks the 95% confidence interval and sets `converge[pixel]` once that's within `maxTolerance × mean`. Converged pixels return immediately.
-- **New:** a pixel whose samples are all black so far no longer passes the test as `0 ≤ 0`. Instead it uses the "rule of three": stop once `n × tolerance ≥ 3`. Truly black pixels still stop early, but unlucky ones (thin geometry) keep sampling.
+- **New: rare light.** The confidence interval only sees samples that have already happened. A pixel lit mostly by rare paths (a black first batch, thin geometry, one nearby light among hundreds) has tiny variance until the first bright sample lands, and used to stop at or near black. Now every pixel must also pass the "rule of three": after `n` samples, light not seen yet could add up to `3/n` to the tone-mapped mean (which is below 1), and that has to be within the same allowed error as the interval (`tol × max(mean, 0.05)`). Pixels whose camera rays have all missed the scene are exempt, since they only ever see the constant sky.
 - Every consumer of the accumulator divides each pixel by **its own** sample count (`s12.z`): readback, tone mapping and the denoiser.
 
 ## 3. glTF scenes
@@ -158,7 +158,7 @@ Press `F` in Render mode. The keys are in [HOTKEYS.md](HOTKEYS.md).
 - **Shadow acne far from the origin (Dominion's striped monolith):** bounce and shadow rays used to start a fixed 1e-4 off the surface. About 3000 units from the origin, adjacent floats are 2.4e-4 apart, so that offset could round back onto the surface. The ray then hit its own triangle, giving black and white stripes and chevrons on large flat faces. Rays now start a few float steps out along the geometric normal (`offset_ray`, from *Ray Tracing Gems* ch. 6), so the gap grows with the coordinates. The baked textures were never at fault.
 - **Double-sided surfaces:** shading and geometric normals are flipped toward the incoming ray. Bounce and shadow rays start along the geometric normal, and directions below the real surface are rejected. This fixed missing light on back faces and light leaking through thin walls.
 - **NaN / black pixels:** `curand_uniform` can return exactly 1.0, which gives a cosine sample with pdf 0. Those paths now stop.
-- **Adaptive sampling stuck at black:** fixed with the rule of three (section 2).
+- **Adaptive sampling stuck at black:** fixed with the rule of three (section 2). The first version applied it only to all-zero pixels. A pixel with a faint glimmer of light took the interval branch instead and could stop after 32 samples; on Dominion that left 237 lit pixels black. Applying it to every pixel fixes that (0 left at 2048 spp) for about 4% more samples. Background pixels in the Cornell box still stop at 32.
 - **Hotkeys:** a crash on an empty BVH selection stack and the progress display timer were fixed.
 - According to the glTF README, COLLADA output is unchanged: `CBbunny.dae` matches the old render to within 0.05/255 on average.
 
@@ -234,6 +234,5 @@ In live mode the path tracer can trace at half the window size in each direction
 - **Baking huge `.blend` files:** use `--scale 0.25` or lower. At full scale Dominion (169 atlases, most of them 8192²) ran out of RAM, and the result wouldn't have fit in GPU memory anyway.
 - **Instancing is flattened:** each instance gets its own copy of its triangles on the GPU.
 - **Emissive triangles aren't light-sampled.** They're only found by bounce rays, so small emitters are noisy.
-- **Adaptive sampling's rule of three can stop a lit pixel at black** if its first ~64 samples all miss. With one light sample per hit this happens more often: about 0.05% of Dominion's pixels. Raising the zero-sample threshold or tightening `-a` would fix it.
 - **Light picking ignores distance:** RIS sorts out each hit's 32 candidates, but a light that is never among them is never sampled. Scenes with thousands of lights would want a light tree.
 - The temporal denoiser, clamp and fixed sequence compile and are wired in, but haven't been tuned on real scenes yet.
