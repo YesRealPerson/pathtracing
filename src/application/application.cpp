@@ -152,18 +152,17 @@ void Application::update_style() {
 }
 
 void Application::render() {
-  if (mode == RENDER_MODE && renderer->is_live())
+  if (renderer->is_live()) // live mode and the Edit-mode preview
     update_fly_camera();
   update_gl_camera();
   switch (mode) {
-    case EDIT_MODE:
-      if (show_coordinates) draw_coordinates();
-      scene->render_in_opengl();
-      if (show_hud) draw_hud();
+    case EDIT_MODE:   // GPU preview: the live loop with normal shading
+    case RENDER_MODE:
+      renderer->update_screen();
+      if (show_render_info) draw_render_info();
       break;
     case VISUALIZE_MODE:
       if (show_coordinates) draw_coordinates();
-    case RENDER_MODE:
       renderer->update_screen();
       break;
   }
@@ -210,8 +209,8 @@ void Application::resize(size_t w, size_t h) {
     set_projection_matrix();
   }
 
-  if (mode != EDIT_MODE) {
-    renderer->set_frame_size(w, h);
+  if (pathtracer_ready) {
+    renderer->set_frame_size(w, h); // stays live (preview or not) if it was
   }
 }
 
@@ -231,7 +230,7 @@ string Application::name() {
 string Application::info() {
   switch (mode) {
     case EDIT_MODE:
-      return "MeshEdit";
+      return "Preview";
       break;
     case RENDER_MODE:
     case VISUALIZE_MODE:
@@ -332,6 +331,14 @@ void Application::load(SceneInfo* sceneInfo) {
 
   // set default draw styles for meshEdit -
   scene->set_draw_styles(&defaultStyle, &hoverStyle, &selectStyle);
+
+  // Edit mode is a GPU preview (normal shading, fly around), so the GPU
+  // scene is uploaded now, once. Without a window (-f) render_to_file does it.
+  if (gl_window) {
+    set_up_pathtracer();
+    renderer->start_live(true);
+    last_fly_update = std::chrono::steady_clock::now();
+  }
 
 }
 
@@ -451,10 +458,10 @@ void Application::scroll_event(float offset_x, float offset_y) {
   update_style();
 
   switch(mode) {
-    case EDIT_MODE:
     case VISUALIZE_MODE:
       camera.move_forward(-offset_y * scroll_rate);
       break;
+    case EDIT_MODE:
     case RENDER_MODE:
       if (renderer->is_live()) {
         // Live mode: the wheel sets the fly speed
@@ -514,8 +521,16 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
         renderer->stop_live();
         break;
       case 'R': // full-quality render from the current view
+        render_held = false;
         renderer->stop();
         renderer->start_raytracing();
+        break;
+      case 'P': // stop: leave live mode, keep the image, hold re-renders
+        renderer->stop_render();
+        render_held = true;
+        break;
+      case 'I':
+        show_render_info = !show_render_info;
         break;
       case 'G':
         renderer->toggle_denoise();
@@ -550,6 +565,7 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
       if (event == EVENT_PRESS) {
         switch (key) {
           case 'f': case 'F': // fly around in live mode (GPU)
+            render_held = false;
             renderer->stop();
             renderer->start_live();
             last_fly_update = std::chrono::steady_clock::now();
@@ -574,9 +590,20 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
           case 'k': case 'K':
           case 'l': case 'L':
           case ';': case '\'':
+            if (render_held) { // stopped with P: just change the value
+              renderer->key_press(key);
+              break;
+            }
             renderer->stop();
             renderer->key_press(key);
             renderer->start_raytracing();
+            break;
+          case 'p': case 'P': // stop the render, keep the image so far
+            renderer->stop_render();
+            render_held = true;
+            break;
+          case 'i': case 'I':
+            show_render_info = !show_render_info;
             break;
           case 'C':
           // exposure / tone curve: display only, no re-render
@@ -588,6 +615,7 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
             renderer->key_press(key);
             break;
           case 'r': case 'R':
+            render_held = false;
             renderer->stop();
             renderer->start_raytracing();
             break;
@@ -595,6 +623,10 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
             camera.dump_settings(filename + "_cam_settings.txt");
             break;
           case '9': case '0': // zoom in (narrower FOV) / out, re-render
+            if (render_held) {
+              change_fov(key == '9' ? -5.0 : 5.0);
+              break;
+            }
             renderer->stop();
             change_fov(key == '9' ? -5.0 : 5.0);
             renderer->start_raytracing();
@@ -622,42 +654,52 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
       }
       break;
     case EDIT_MODE:
+      // Preview (normal shading). WASD / Q / E move (update_fly_camera), so
+      // they aren't here. The setting keys only change values (shown in the
+      // info panel) for the next full render.
       if (event == EVENT_PRESS) {
         switch(key) {
-          case 'r': case 'R':
-            set_up_pathtracer();
-            renderer->start_raytracing();
+          case 'r': case 'R': // full render from here
+            renderer->stop();
             mode = RENDER_MODE;
+            render_held = false;
+            renderer->start_raytracing();
+            break;
+          case 'f': case 'F': // live mode with lighting
+            renderer->stop();
+            mode = RENDER_MODE;
+            render_held = false;
+            renderer->start_live();
+            last_fly_update = std::chrono::steady_clock::now();
             break;
           case 'v': case 'V':
-            set_up_pathtracer();
+            renderer->stop();
             renderer->start_visualizing();
             mode = VISUALIZE_MODE;
             break;
           case ' ':
             reset_camera();
-            break;
-          case 'h': case 'H':
-            show_hud = !show_hud;
-            break;
-          case 'u': case 'U':
-            scene->upsample_selected_mesh();
-            break;
-          case 'd': case 'D':
-            scene->downsample_selected_mesh();
+            renderer->live_camera_moved();
             break;
           case 'i': case 'I':
-            // i for isotropic.
-            scene->resample_selected_mesh();
+            show_render_info = !show_render_info;
             break;
-          case 'f': case 'F':
-            scene->flip_selected_edge();
+          case '9': case '0': // zoom in (narrower FOV) / out
+            change_fov(key == '9' ? -5.0 : 5.0);
+            renderer->live_camera_moved();
             break;
-          case 's': case 'S':
-            scene->split_selected_edge();
+          case '[': case ']':
+          case '+': case '=':
+          case '-': case '_':
+          case '.': case '>':
+          case ',': case '<':
+            renderer->key_press(key);
             break;
-          case 'c': case 'C':
-            scene->collapse_selected_edge();
+          case 'k': case 'K': // lens radius / focal distance show in the preview
+          case 'l': case 'L':
+          case ';': case '\'':
+            renderer->key_press(key);
+            renderer->live_camera_moved();
             break;
           default:
             break;
@@ -726,7 +768,7 @@ void Application::mouse_released(e_mouse_button b) {
   When in visualization mode, rotate.
 */
 void Application::mouse1_dragged(float x, float y) {
-  if (mode == RENDER_MODE && renderer->is_live()) {
+  if (renderer->is_live()) { // live mode and the Edit-mode preview
     // Live mode: look around from where the camera is (same angle scale as
     // the orbit drag below)
     float dx = (x - mouseX);
@@ -754,7 +796,7 @@ void Application::mouse1_dragged(float x, float y) {
   When the mouse is dragged with the right button held down, translate.
 */
 void Application::mouse2_dragged(float x, float y) {
-  if (mode == RENDER_MODE) return;
+  if (mode != VISUALIZE_MODE) return;
   float dx = (x - mouseX);
   float dy = (y - mouseY);
 
@@ -763,23 +805,22 @@ void Application::mouse2_dragged(float x, float y) {
 }
 
 void Application::mouse_moved(float x, float y) {
-  if (mode != EDIT_MODE) return;
-  y = screenH - y; // Because up is down.
-  // Converts x from [0, w] to [-1, 1], and similarly for y.
-  Vector2D p(x * 2 / screenW - 1, y * 2 / screenH - 1);
-  scene->update_selection(p, get_world_to_3DH());
+  // Hover selection belonged to the old OpenGL mesh-edit view; the GPU
+  // preview that replaced it has no selection.
 }
 
 void Application::to_edit_mode() {
   if (mode == EDIT_MODE) return;
   renderer->stop();
-  renderer->clear();
+  render_held = false;
   mode = EDIT_MODE;
-  mouse_moved(mouseX, mouseY);
+  renderer->start_live(true); // the normal-shaded preview
+  last_fly_update = std::chrono::steady_clock::now();
 }
 
 void Application::set_up_pathtracer() {
-  if (this->mode != EDIT_MODE) return;
+  if (pathtracer_ready) return; // the scene can't change after load
+  pathtracer_ready = true;
   this->renderer->set_camera(&this->camera);
   SceneObjects::Scene* static_scene = this->scene->get_static_scene();
   this->renderer->set_scene(static_scene);
@@ -837,6 +878,107 @@ void Application::draw_coordinates() {
   glEnable(GL_LIGHTING);
   glEnable(GL_DEPTH_TEST);
 
+}
+
+void Application::draw_render_info() {
+  const RaytracedRenderer::RenderInfo info = renderer->render_info();
+  if (!info.active) return;
+
+  const float k = use_hdpi ? 2.f : 1.f; // screenW / screenH are in framebuffer pixels
+  const size_t size = 16;
+  const float line = 22 * k, pad = 10 * k, margin = 12 * k;
+  const float lw = 380 * k, rw = 330 * k; // panel widths
+  char buf[160];
+
+  // -- Left: render settings
+  std::vector<std::string> left;
+  if (info.preview) {
+    left.push_back("Preview: normals  (R render, F live)");
+    snprintf(buf, sizeof(buf), "Samples   %d spp next render", info.spp_target);
+  } else if (info.live)
+    snprintf(buf, sizeof(buf), "Samples   %d / %d spp (live)", info.spp_done, info.spp_target);
+  else if (info.rendering)
+    snprintf(buf, sizeof(buf), "Samples   %d / %d spp", info.spp_done, info.spp_target);
+  else if (info.spp_done < info.spp_target)
+    snprintf(buf, sizeof(buf), "Samples   %d / %d spp (stopped)", info.spp_done, info.spp_target);
+  else
+    snprintf(buf, sizeof(buf), "Samples   %d spp", info.spp_done);
+  left.push_back(buf);
+  if (render_held && !info.live && !info.rendering && info.spp_done != info.spp_target) {
+    snprintf(buf, sizeof(buf), "  next render: %d spp", info.spp_target);
+    left.push_back(buf);
+  }
+  snprintf(buf, sizeof(buf), "Light     %d sample%s per hit", info.area_samples,
+           info.area_samples == 1 ? "" : "s");
+  left.push_back(buf);
+  snprintf(buf, sizeof(buf), "Bounces   %d", info.max_depth);
+  left.push_back(buf);
+  if (render_held && !info.rendering)
+    left.push_back("Stopped: keys change settings, R renders");
+
+  // -- Right: performance
+  std::vector<std::string> right;
+  if (info.live)
+    snprintf(buf, sizeof(buf), "FPS       %.1f  (%.2f ms/spp)", info.fps, info.ms_per_spp);
+  else
+    snprintf(buf, sizeof(buf), "FPS       %.1f", info.fps);
+  right.push_back(buf);
+  if (info.trace_w != info.out_w || info.trace_h != info.out_h)
+    snprintf(buf, sizeof(buf), "Res       %dx%d -> %dx%d", info.trace_w, info.trace_h,
+             info.out_w, info.out_h);
+  else
+    snprintf(buf, sizeof(buf), "Res       %dx%d", info.out_w, info.out_h);
+  right.push_back(buf);
+  snprintf(buf, sizeof(buf), "Denoise   %s", info.denoise ? "on" : "off");
+  right.push_back(buf);
+  snprintf(buf, sizeof(buf), "Upscale   %s",
+           info.upscale_active ? "on (2x)"
+           : !info.upscale     ? "off"
+           : !info.denoise     ? "on, needs denoiser (G)"
+                               : "on (live mode only)");
+  right.push_back(buf);
+
+  // -- Translucent backgrounds, then the text on top
+  const float lx = margin, ly = margin;
+  const float rx = screenW - margin - rw, ry = margin;
+  const float lh = 2 * pad + left.size() * line, rh = 2 * pad + right.size() * line;
+
+  glPushAttrib(GL_ENABLE_BIT | GL_VIEWPORT_BIT | GL_CURRENT_BIT);
+  glViewport(0, 0, screenW, screenH);
+  glMatrixMode(GL_PROJECTION);
+  glPushMatrix();
+  glLoadIdentity();
+  glOrtho(0, screenW, screenH, 0, 0, 1);
+  glMatrixMode(GL_MODELVIEW);
+  glPushMatrix();
+  glLoadIdentity();
+  glTranslatef(0, 0, -1);
+  glDisable(GL_DEPTH_TEST);
+  glDisable(GL_LIGHTING);
+  glDisable(GL_TEXTURE_2D);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glColor4f(0.f, 0.f, 0.f, 0.6f);
+  glBegin(GL_QUADS);
+  glVertex3f(lx, ly, 0);          glVertex3f(lx, ly + lh, 0);
+  glVertex3f(lx + lw, ly + lh, 0); glVertex3f(lx + lw, ly, 0);
+  glVertex3f(rx, ry, 0);          glVertex3f(rx, ry + rh, 0);
+  glVertex3f(rx + rw, ry + rh, 0); glVertex3f(rx + rw, ry, 0);
+  glEnd();
+  glMatrixMode(GL_PROJECTION);
+  glPopMatrix();
+  glMatrixMode(GL_MODELVIEW);
+  glPopMatrix();
+
+  textManager.clear();
+  messages.clear();
+  // draw_string's y is the text baseline
+  for (size_t i = 0; i < left.size(); i++)
+    draw_string(lx + pad, ly + pad + (i + 0.75f) * line, left[i], size, text_color);
+  for (size_t i = 0; i < right.size(); i++)
+    draw_string(rx + pad, ry + pad + (i + 0.75f) * line, right[i], size, text_color);
+  textManager.render();
+  glPopAttrib();
 }
 
 void Application::draw_hud() {

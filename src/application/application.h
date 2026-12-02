@@ -124,6 +124,7 @@ class Application : public Renderer {
 
   void load_camera(std::string filename) {
     camera.load_settings(filename);
+    renderer->live_camera_moved(); // the preview restarts from the new view
   }
 
   enum Mode {
@@ -251,6 +252,16 @@ private:
   void draw_hud();
   inline void draw_string(float x, float y,
     string str, size_t size, const Color& c);
+
+  // Render-mode info panels (I toggles): settings on the left, performance
+  // on the right
+  bool show_render_info = true;
+  void draw_render_info();
+  // P stopped the render: setting keys change values without re-rendering
+  // until R (so several can be changed without restarting the GPU each time)
+  bool render_held = false;
+  // The GPU scene is uploaded once (set_up_pathtracer), at load
+  bool pathtracer_ready = false;
 
   bool gl_window;
 

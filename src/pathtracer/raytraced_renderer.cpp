@@ -195,7 +195,7 @@ void RaytracedRenderer::set_frame_size(size_t width, size_t height) {
   if (has_valid_configuration()) {
     state = READY;
     if (was_live)
-      start_live();
+      start_live(live_preview);
   }
 }
 
@@ -210,6 +210,16 @@ bool RaytracedRenderer::has_valid_configuration() {
  * the BVH visualization with OpenGL.
  */
 void RaytracedRenderer::update_screen() {
+  // Display rate for the info panel, updated about twice a second
+  fps_frames++;
+  const double since = std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                                     fps_timer).count();
+  if (since >= 0.5) {
+    fps_value = fps_frames / since;
+    fps_frames = 0;
+    fps_timer = std::chrono::steady_clock::now();
+  }
+
   switch (state) {
     case INIT:
     case READY:
@@ -347,6 +357,8 @@ void RaytracedRenderer::sync_gpu_settings() {
   {
     const char* dbg = getenv("PT_DEBUG_ALBEDO"); // texture debug view
     gpu_scene->debug_albedo = (dbg && dbg[0] == '1') ? 1 : 0;
+    const char* nrm = getenv("PT_DEBUG_NORMALS"); // the preview's shading, full render
+    gpu_scene->debug_shading = (nrm && nrm[0] == '1') ? 1 : 0;
   }
   gpu_scene->clamp_max = 0.f; // unbiased for full renders; live_frame sets its own
   gpu_scene->sky = sky;
@@ -373,13 +385,15 @@ static const int kLiveMaxSamplesPerFrame = 32;
 // brightness that displays as white at the current exposure
 static const float kLiveClampWhites = 8.f;
 
-void RaytracedRenderer::start_live() {
+void RaytracedRenderer::start_live(bool preview) {
   if (state != READY) return;
   if (!gpu_scene || !optix || gpu_scene->num_primitives == 0) {
     fprintf(stderr, "[PathTracer] No GPU scene uploaded; live mode needs the GPU.\n");
     return;
   }
   sync_gpu_settings();
+  live_preview = preview;
+  gpu_scene->debug_shading = preview ? 1 : 0;
   pt->set_frame_size(frameBuffer.w, frameBuffer.h); // sampleBuffer, for stop_live
   live_reset = true;
   live_show = true;
@@ -388,6 +402,14 @@ void RaytracedRenderer::start_live() {
   live_stats_frames = 0;
   live_stats_timer = std::chrono::steady_clock::now();
   state = LIVE;
+  if (preview) {
+    fprintf(stdout,
+            "[PathTracer] Preview (normals). WASD move, Q/E down/up, Shift faster,\n"
+            "             left-drag look, scroll = speed, Space = reset view,\n"
+            "             R = full render, F = live mode with lighting, I = info panels\n");
+    fflush(stdout);
+    return;
+  }
   fprintf(stdout,
           "[PathTracer] Live mode (denoiser %s). WASD move, Q/E down/up, Shift faster,\n"
           "             left-drag look, scroll = speed, Space = reset view,\n"
@@ -461,7 +483,7 @@ void RaytracedRenderer::live_frame() {
   // 2x upscaling (only with the denoiser, which does the upscaling): trace
   // at half the window size in each direction, rounded up, so 1/4 of the
   // rays. The upscaled image is the window size, or 1 pixel bigger.
-  const bool up = upscale && denoise;
+  const bool up = upscale && denoise && !live_preview; // preview: never
   const int rw = up ? (w + 1) / 2 : w, rh = up ? (h + 1) / 2 : h;
 
   // Camera moved (or first frame, or the render size changed): start
@@ -478,11 +500,12 @@ void RaytracedRenderer::live_frame() {
 
   // Firefly clamp, relative to what the current exposure shows as white
   gpu_scene->clamp_max =
-      live_clamp ? kLiveClampWhites / std::max(pt->exposure, 1e-6f) : 0.f;
+      live_clamp && !live_preview ? kLiveClampWhites / std::max(pt->exposure, 1e-6f) : 0.f;
 
   // -s caps the samples per pixel; once reached, the frame is final until
   // the camera moves, and the GPU idles
-  const int target = std::max(1, (int)pt->ns_aa);
+  // (preview: 16 is plenty to antialias normals)
+  const int target = std::max(1, live_preview ? std::min((int)pt->ns_aa, 16) : (int)pt->ns_aa);
   if (live_spp < target) {
     // As many samples as fit in the budget, using the measured cost per
     // sample (1 on the very first frame, before there is a measurement)
@@ -508,7 +531,7 @@ void RaytracedRenderer::live_frame() {
     // Temporal denoiser: blends in the previous frame's result (warped by the
     // camera motion), so the low-sample frames while moving don't boil
     const Vector3D *linear = nullptr;
-    if (denoise) {
+    if (denoise && !live_preview) {
       linear = optix_denoise_temporal(optix, gpu_buffers, camera->to_gpu(), live_dn_reset, up);
       live_dn_reset = false;
     }
@@ -516,6 +539,11 @@ void RaytracedRenderer::live_frame() {
     tm.scale = pt->exposure;
     tm.filmic = pt->filmic;
     tm.white = pt->white;
+    if (live_preview) { // normal colors are already display values
+      tm.scale = 1.f;
+      tm.filmic = false;
+      tm.white = 0.f;
+    }
     if (up) // upscaled image: (2 rw) x (2 rh), shown cropped to the window
       render_tonemap_image(gpu_buffers, linear, 2 * rw, w, h, tm, frameBuffer.data.data());
     else
@@ -539,6 +567,38 @@ void RaytracedRenderer::live_frame() {
   }
 }
 
+void RaytracedRenderer::stop_render() {
+  if (state == RENDERING)
+    continueRaytracing = false; // raytrace_gpu's loop checks this every sample
+  else if (state == LIVE)
+    stop_live();
+}
+
+RaytracedRenderer::RenderInfo RaytracedRenderer::render_info() const {
+  RenderInfo r;
+  const State st = state;
+  r.live = st == LIVE;
+  r.preview = r.live && live_preview;
+  r.rendering = st == RENDERING;
+  r.active = r.live || r.rendering || st == DONE;
+  r.spp_target = (int)pt->ns_aa;
+  r.spp_done = r.live ? live_spp : gpu_spp_done.load();
+  r.area_samples = (int)pt->ns_area_light;
+  r.max_depth = (int)pt->max_ray_depth;
+  r.out_w = (int)frameBuffer.w;
+  r.out_h = (int)frameBuffer.h;
+  r.denoise = denoise && !r.preview;
+  r.upscale = upscale;
+  // Upscaling runs only in live mode, and only with the denoiser (it does
+  // the upscaling); see live_frame
+  r.upscale_active = r.live && !r.preview && upscale && denoise;
+  r.trace_w = r.upscale_active ? (r.out_w + 1) / 2 : r.out_w;
+  r.trace_h = r.upscale_active ? (r.out_h + 1) / 2 : r.out_h;
+  r.fps = fps_value;
+  r.ms_per_spp = r.live ? live_ms_per_spp : 0.0;
+  return r;
+}
+
 void RaytracedRenderer::raytrace_gpu() {
   size_t w = frameBuffer.w, h = frameBuffer.h;
 
@@ -551,6 +611,7 @@ void RaytracedRenderer::raytrace_gpu() {
   const GPUSceneView view = gpu_scene->view();
   const GPUCamera cam = camera->to_gpu();
   const int ns_aa = std::max(1, (int)pt->ns_aa);
+  gpu_spp_done = 0;
 
   // Shows the image so far: denoised if -D is on, then tone mapped on the GPU
   // straight into frameBuffer. Only the final 8-bit pixels come back to the
@@ -574,6 +635,7 @@ void RaytracedRenderer::raytrace_gpu() {
       break; // stop() was called
     }
     optix_render(optix, view, cam, gpu_buffers); // UNREVIEWED CLAUDE CODE
+    gpu_spp_done = s + 1;
     display.stop();  // Timer::duration() is last start() -> last stop(), so stop() first
     if(display.duration() > 0.25){
       show();

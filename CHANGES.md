@@ -124,6 +124,7 @@ The full write-up is in [src/scene/gltf/README.md](src/scene/gltf/README.md). Th
   - `-W <white>` / `N`, `M`: highlight compression. Extended Reinhard on luminance, so colored highlights keep their hue.
 - **GPU tone mapping** (`render_tonemap`): averaging, exposure, highlight compression, ACES, gamma and RGBA packing all run in one kernel. Only the 8-bit image is copied to the CPU, 4 bytes per pixel instead of 24. The commit message reports a 1 spp 1080p frame going from 44 ms to 6.4 ms, and output matching the CPU path to within 1/255.
 - `PT_DEBUG_ALBEDO=1` (environment variable): shows base color at the first hit, with no lighting.
+- `PT_DEBUG_NORMALS=1` (environment variable): the Edit-mode preview's normal shading, for a full render or `-f`.
 
 ## 7. Live mode (interactive fly-through)
 
@@ -219,6 +220,9 @@ In live mode the path tracer can trace at half the window size in each direction
 ## 14. Small additions
 
 - **Zoom:** `9` / `0` narrow or widen the vertical field of view by 5° (`Camera::set_v_fov`), in Render and live mode. A glTF file's FOV is updated to match, so resizing doesn't undo it.
+- **Edit mode is a GPU preview** (replaces the OpenGL mesh-edit view). It runs the live-mode loop with `debug_shading` set: camera rays only, a hit shows its normal as `n × 0.5 + 0.5` and a miss the ray direction, matching the CPU `PathTracer::normal_shading` / `debug_shading`. No denoiser, upscaling or tone curve; at most 16 spp. WASD / mouse look / scroll speed work as in live mode. `R` renders and `F` starts live mode from wherever you flew to. The GPU scene is now uploaded once, at load (`set_up_pathtracer`), instead of on every `R`. Mesh editing and hover selection are gone with the OpenGL view; the GL scene is still built, for `get_static_scene`. Dominion's preview traces in about 9 ms at 16 spp (960×540).
+- **Info panels** (Render and live mode, `I` toggles): top left shows samples per pixel (done / target), light samples per hit and bounces; top right shows FPS (plus ms per sample in live mode), the traced and displayed resolution, and whether denoising and upscaling are on. Upscaling also says why it isn't running (needs the denoiser, or live mode only). Drawn with the existing `OSDText` overlay (`Application::draw_render_info`, data from `RaytracedRenderer::render_info`).
+- **Stop key `P`:** ends a full render early (the partial image stays and `S` saves it) or leaves live mode. Until `R`, the setting keys (`[` `]`, `+` `-`, `.` `,`, `9` `0`, ...) only change values instead of restarting a render on every press.
 - **Sample-count image on the GPU:** saving a render also writes `<name>_rate.png`, the per-pixel sample counts from adaptive sampling. GPU renders didn't fill it in before; `render_sample_counts` now copies the counts from `s12.z`.
 
 ---

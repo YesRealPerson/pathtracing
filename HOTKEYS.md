@@ -10,25 +10,33 @@ filmic tone curve and adaptive sampling:
 All options are listed under [Command line options](#command-line-options).
 
 Letter keys are not case-sensitive, except `C` (cell render), which needs a
-capital. The program has three modes. It starts in **Edit** mode. Press `R`
-to render and `V` to view the BVH. In Render mode, `F` starts **Live** mode
-(fly around with WASD, GPU only).
+capital. The program has three modes. It starts in **Edit** mode, a fast
+GPU preview you can fly around in. Press `R` to render and `V` to view the
+BVH. `F` starts **Live** mode (fly around with full lighting, GPU only).
 
-## Edit mode (mesh preview)
+## Edit mode (preview)
+
+Camera rays only, shaded like the CPU path tracer's `normal_shading` /
+`debug_shading`: surfaces show their normal as color (`n × 0.5 + 0.5`), and
+empty space shows the ray direction. Antialiased over 16 samples while the
+camera is still. Mesh editing (half-edge selection, upsample, flip, ...) is
+gone with the OpenGL view it lived in.
 
 | Key / mouse | Action |
 |---|---|
-| `R` | Render (switch to Render mode) |
-| `V` | BVH visualizer (switch to Visualize mode) |
+| `W` / `A` / `S` / `D` | Move forward / left / back / right |
+| `Q` / `E` | Move down / up |
+| `Shift` (held) | Move 4× faster |
+| Left drag | Look around |
+| Scroll | Fly speed ×1.25 / ÷1.25 |
 | `Space` | Reset camera |
-| `H` | Toggle HUD |
-| Left drag | Rotate camera (or move the selected element) |
-| Right drag | Pan camera |
-| Scroll | Zoom |
-| Left click | Select mesh element under cursor |
-| `U` / `D` | Upsample / downsample selected mesh |
-| `I` | Isotropic remesh of selected mesh |
-| `F` / `S` / `C` | Flip / split / collapse selected edge |
+| `9` / `0` | Field of view −5° / +5° |
+| `R` | Full render from the current view (Render mode) |
+| `F` | Live mode with lighting |
+| `V` | BVH visualizer (switch to Visualize mode) |
+| `I` | Toggle the info panels |
+| `[` `]`, `+` `-`, `.` `,` | Samples, light samples, bounces for the next render (shown in the info panel) |
+| `K` / `L`, `;` / `'` | Lens radius, focal distance (shown in the preview) |
 
 ## Render mode
 
@@ -48,6 +56,8 @@ start again. Display settings apply right away, without re-rendering.
 | `T` | Toggle filmic (ACES) tone curve | display only |
 | `N` / `M` | Highlights: compress more / less (white point ÷2 / ×2; first `N` turns it on at 16, `M` past 64 turns it off) | display only |
 | `R` | Re-render | |
+| `P` | Stop the render, keeping the image so far. Until `R`, the keys above only change the settings (shown in the info panel) instead of re-rendering on every press | |
+| `I` | Toggle the info panels (samples, light samples, bounces; FPS, resolution, denoise, upscale) | |
 | `F` | Live mode: fly around with WASD (see below) | |
 | `S` | Save screenshot | |
 | `D` | Dump camera settings to `<scene>_cam_settings.txt` | |
@@ -85,6 +95,8 @@ camera is still, up to `-s` samples per pixel, and restarts whenever it moves.
 | `X` / `Z`, `T`, `N` / `M` | Exposure, filmic, highlights (same as Render mode) |
 | `R` | Full-quality render from the current view |
 | `F` | Leave live mode, keeping the last image (then `S` saves it) |
+| `P` | Same as `F`, and hold re-renders (see `P` in Render mode) |
+| `I` | Toggle the info panels |
 
 ## Visualize mode (BVH viewer)
 

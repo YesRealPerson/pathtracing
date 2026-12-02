@@ -165,6 +165,10 @@ typedef struct GPUSceneView {
   // Debug: 1 = output the textured base color at the first hit instead of
   // lighting (set with the environment variable PT_DEBUG_ALBEDO=1).
   int debug_albedo;
+  // Preview (Edit mode): 1 = camera rays only, the GPU version of
+  // PathTracer::normal_shading / debug_shading: a hit shows its surface
+  // normal as n * 0.5 + 0.5, a miss shows the ray direction.
+  int debug_shading;
 
   // Firefly clamp: each camera sample's luminance is capped at this value
   // (color scaled down, hue kept). 0 = off. Biased, so live mode only.
@@ -185,6 +189,7 @@ struct GPUScene {
   float maxTolerance = 0.05f;    // adaptive sampling convergence tolerance
   float adapt_exposure = 1.f;    // see GPUSceneView::adapt_exposure
   int debug_albedo = 0;          // see GPUSceneView::debug_albedo
+  int debug_shading = 0;         // see GPUSceneView::debug_shading
   float clamp_max = 0.f;         // see GPUSceneView::clamp_max
   Vector3D sky = Vector3D(0.f);  // see GPUSceneView::sky
 
@@ -252,6 +257,7 @@ struct GPUScene {
     v.maxTolerance = maxTolerance;
     v.adapt_exposure = adapt_exposure;
     v.debug_albedo = debug_albedo;
+    v.debug_shading = debug_shading;
     v.clamp_max = clamp_max;
     v.sky = sky;
     return v;

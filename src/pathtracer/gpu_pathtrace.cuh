@@ -807,6 +807,12 @@ namespace CGL
     {
       if (!tracer.closest(r, hit))
       {
+        if (scene.debug_shading) // PathTracer::debug_shading: ray direction
+        {
+          const Vector3D v(fabsf(r.d.x), fabsf(r.d.y), 0.f);
+          L_out = v.norm2() > 0.f ? v.unit() : Vector3D(0.f); // straight along z: black
+          break;
+        }
         // Escaped the scene: constant sky (-K). Only found by BSDF sampling
         // (no light sampling for it), so nothing is counted twice.
         if (!scene.debug_albedo)
@@ -814,6 +820,15 @@ namespace CGL
         break;
       }
 
+      if (scene.debug_shading) // PathTracer::normal_shading
+      {
+        // The surface's own normal, not the one flipped toward the ray
+        const Vector3D n = hit.flipped ? -hit.n : hit.n;
+        L_out = n * 0.5f + Vector3D(0.5f);
+        if (first_normal)
+          *first_normal = hit.n;
+        break;
+      }
       const GPUShade shade = shade_hit(scene, hit, -r.d);
       hit.n = shade.n; // normal-mapped shading normal from here on
       if (depth == scene.max_ray_depth)
