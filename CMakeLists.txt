@@ -67,6 +67,7 @@ set(APPLICATION_3_1_SOURCE
     src/pathtracer/pathtracer.cpp
     src/pathtracer/gpu_scene.cu
     src/pathtracer/gpu_render.cu
+    src/pathtracer/gpu_optix.cu
 
     # Imgui
     src/imgui/imgui.cpp
@@ -90,8 +91,12 @@ set(APPLICATION_3_2_SOURCE
     src/scene/collada/polymesh_info.cpp
     src/scene/collada/material_info.cpp
 
+    # glTF 2.0 loader (fills the same SceneInfo as the COLLADA parser)
+    src/scene/gltf/gltf_loader.cpp
+
     # Dynamic Scene
     src/scene/gl_scene/mesh.cpp
+    src/scene/gl_scene/tri_mesh.cpp
     src/scene/gl_scene/scene.cpp
     src/scene/gl_scene/sphere.cpp
 
@@ -131,6 +136,11 @@ set(APPLICATION_HEADERS
     src/scene/collada/material_info.h
     src/scene/collada/polymesh_info.h
     src/scene/collada/sphere_info.h
+    src/scene/collada/trimesh_info.h
+    # glTF loader
+    src/scene/gltf/cgltf.h
+    src/scene/gltf/stb_image.h
+    src/scene/gltf/gltf_loader.h
     # Dynamic Scene
     src/scene/gl_scene/ambient_light.h
     src/scene/gl_scene/area_light.h
@@ -144,6 +154,7 @@ set(APPLICATION_HEADERS
     src/scene/gl_scene/scene.h
     src/scene/gl_scene/sphere.h
     src/scene/gl_scene/spot_light.h
+    src/scene/gl_scene/tri_mesh.h
     # Scene Object & Structure
     src/scene/aggregate.h
     src/scene/bbox.h
@@ -154,6 +165,7 @@ set(APPLICATION_HEADERS
     src/scene/primitive.h
     src/scene/scene.h
     src/scene/sphere.h
+    src/scene/texture.h
     src/scene/triangle.h
     # MeshEdit
     src/util/halfEdgeMesh.h
@@ -172,6 +184,9 @@ set(APPLICATION_HEADERS
     src/pathtracer/gpu_scene.h
     src/pathtracer/gpu_intersect.cuh
     src/pathtracer/gpu_render.h
+    src/pathtracer/gpu_pathtrace.cuh
+    src/pathtracer/gpu_optix.h
+    src/pathtracer/gpu_optix_params.h
     # misc
     src/util/sphere_drawing.h
     src/util/lodepng.h
@@ -210,6 +225,46 @@ endforeach()
 target_link_libraries(pt31 PUBLIC CUDA::cudart)
 
 set(CGL_INCLUDE_DIRS CGL/include CGL/deps/glew/include CGL/deps/glfw/include ./src/imgui ./src/imgui/backends)
+
+# OptiX is header-only at build time; the library itself ships inside the
+# NVIDIA driver. Point OPTIX_ROOT at an installed SDK, or leave it empty to
+# download just the headers from NVIDIA's optix-dev repo during configure.
+set(OPTIX_ROOT "" CACHE PATH "OptiX SDK root (contains include/optix.h); empty = download headers")
+if (OPTIX_ROOT)
+  set(OPTIX_INCLUDE_DIR "${OPTIX_ROOT}/include")
+else()
+  include(FetchContent)
+  FetchContent_Declare(optix_dev
+    GIT_REPOSITORY https://github.com/NVIDIA/optix-dev.git
+    GIT_TAG        v9.0.0
+    GIT_SHALLOW    TRUE)
+  FetchContent_MakeAvailable(optix_dev)
+  set(OPTIX_INCLUDE_DIR "${optix_dev_SOURCE_DIR}/include")
+endif()
+target_include_directories(pt31 PUBLIC ${OPTIX_INCLUDE_DIR})
+
+# The OptiX device programs are compiled to OptiX-IR (not linked into the
+# executable). OptiX compiles them for the actual GPU at runtime, so a
+# virtual architecture is enough. Needs CMake >= 3.27.
+add_library(optix_ir OBJECT src/pathtracer/optix_programs.cu)
+set_target_properties(optix_ir PROPERTIES
+  CUDA_OPTIX_COMPILATION ON
+  CUDA_ARCHITECTURES 75-virtual)
+target_include_directories(optix_ir PRIVATE src ${CGL_INCLUDE_DIRS} ${OPTIX_INCLUDE_DIR})
+target_compile_options(optix_ir PRIVATE --expt-relaxed-constexpr
+  $<$<BOOL:${MSVC}>:-Xcompiler=/wd4838,/wd4305,/wd4244,/wd4267>)
+
+# Embed the .optixir bytes as a C++ array (optix_ir_data / optix_ir_size),
+# read by gpu_optix.cu
+set(OPTIX_IR_EMBEDDED ${CMAKE_CURRENT_BINARY_DIR}/optix_ir_embedded.cpp)
+add_custom_command(
+  OUTPUT ${OPTIX_IR_EMBEDDED}
+  COMMAND ${CMAKE_COMMAND} -DINPUT=$<TARGET_OBJECTS:optix_ir> -DOUTPUT=${OPTIX_IR_EMBEDDED}
+          -DNAME=optix_ir -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_file.cmake
+  DEPENDS optix_ir $<TARGET_OBJECTS:optix_ir> ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_file.cmake
+  COMMENT "Embedding OptiX programs"
+  VERBATIM)
+target_sources(pt31 PRIVATE ${OPTIX_IR_EMBEDDED})
 
 #-------------------------------------------------------------------------------
 # Find dependencies

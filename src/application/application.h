@@ -3,6 +3,7 @@
 
 // STL
 #include <string>
+#include <chrono>
 #include <iostream>
 #include <sstream>
 #include <algorithm>
@@ -87,6 +88,11 @@ struct AppConfig {
 
   double pathtracer_lensRadius;
   double pathtracer_focalDistance;
+
+  float pathtracer_exposure_ev = 0.0f; ///< -x: image exposure in stops
+  bool pathtracer_filmic = false;      ///< -T: ACES filmic tone curve
+  float pathtracer_white = 0.0f;       ///< -W: highlight white point (0 = off)
+  bool pathtracer_denoise = false;     ///< -D: OptiX AI denoiser on the result
 };
 
 class Application : public Renderer {
@@ -143,6 +149,11 @@ private:
   Camera camera;
   Camera canonicalCamera;
 
+  // Set when the scene file has an exact camera (glTF): resize() then keeps
+  // the file's field of view instead of the window's pixel focal length.
+  bool keep_file_fov = false;
+  Collada::CameraInfo file_camera_info;
+
   size_t screenW;
   size_t screenH;
 
@@ -152,6 +163,14 @@ private:
 
   // Rate of translation on scrolling.
   double scroll_rate;
+
+  // Live mode fly controls (UNREVIEWED CLAUDE CODE). Keys are tracked as
+  // held / not held because GLFW only reports presses and releases, and the
+  // camera should move every frame a key is down, scaled by frame time.
+  bool key_held[512] = {};  // indexed by GLFW key code
+  double fly_speed = 1.0;   // world units per second, set from the scene size
+  std::chrono::steady_clock::time_point last_fly_update;
+  void update_fly_camera(); // moves the camera from the held keys
 
   /*
     Called whenever the camera fov or screenW/screenH changes.

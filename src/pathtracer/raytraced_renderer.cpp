@@ -4,6 +4,7 @@
 #include "pathtracer/ray.h"
 
 #include <stack>
+#include <chrono>
 #include <random>
 #include <algorithm>
 #include <sstream>
@@ -96,8 +97,21 @@ RaytracedRenderer::~RaytracedRenderer() {
   delete bvh;
   delete pt;
   render_free(gpu_buffers);
+  optix_destroy(optix); // UNREVIEWED CLAUDE CODE
 
 }
+
+/* UNREVIEWED CLAUDE CODE */
+// Called after every GPUScene::upload (application.cpp set_up_pathtracer).
+// This is where OptiX builds its BVH over the new scene, so that cost stays
+// out of the render timer. The OptiX pipeline is created on first use.
+void RaytracedRenderer::set_gpu_scene(GPUScene* gs) {
+  gpu_scene = gs;
+  if (!gs) return;
+  if (!optix) optix = optix_create();
+  optix_build_accel(optix, gs->view());
+}
+/* END UNREVIEWED CLAUDE CODE */
 
 /**
  * If in the INIT state, configures the pathtracer to use the given scene. If
@@ -115,7 +129,8 @@ void RaytracedRenderer::set_scene(Scene *scene) {
   if (this->scene != nullptr) {
     delete scene;
     delete bvh;
-    selectionHistory.pop();
+    bvh = NULL;
+    while (!selectionHistory.empty()) selectionHistory.pop();
   }
 
   if (pt->envLight != nullptr) {
@@ -123,7 +138,8 @@ void RaytracedRenderer::set_scene(Scene *scene) {
   }
 
   this->scene = scene;
-  build_accel();
+  // The CPU BVH is only needed by the BVH visualizer and autofocus (rendering
+  // is on the GPU), so it is built on first use: see ensure_accel().
 
   if (has_valid_configuration()) {
     state = READY;
@@ -160,6 +176,8 @@ void RaytracedRenderer::set_camera(Camera *camera) {
  * \param height height of the frame
  */
 void RaytracedRenderer::set_frame_size(size_t width, size_t height) {
+  // A window resize during live mode stays live, at the new size
+  const bool was_live = state == LIVE;
   if (state != INIT && state != READY) {
     stop();
   }
@@ -176,6 +194,8 @@ void RaytracedRenderer::set_frame_size(size_t width, size_t height) {
 
   if (has_valid_configuration()) {
     state = READY;
+    if (was_live)
+      start_live();
   }
 }
 
@@ -209,6 +229,9 @@ void RaytracedRenderer::update_screen() {
       if (render_cell)
         visualize_cell();
       break;
+    case LIVE:
+      live_frame(); // renders more samples, then draws
+      break;
   }
 }
 
@@ -232,6 +255,10 @@ void RaytracedRenderer::stop() {
       if (gpu_thread.joinable()) gpu_thread.join();
       state = READY;
       break;
+    case LIVE:
+      // Nothing running in the background: live frames run on this thread
+      state = READY;
+      break;
   }
 }
 
@@ -244,7 +271,7 @@ void RaytracedRenderer::clear() {
   bvh = NULL;
   scene = NULL;
   camera = NULL;
-  selectionHistory.pop();
+  while (!selectionHistory.empty()) selectionHistory.pop();
   frameBuffer.resize(0, 0);
   state = INIT;
   render_cell = false;
@@ -259,7 +286,12 @@ void RaytracedRenderer::start_visualizing() {
   if (state != READY) {
     return;
   }
+  ensure_accel();
   state = VISUALIZE;
+}
+
+void RaytracedRenderer::ensure_accel() {
+  if (!bvh && scene) build_accel();
 }
 
 /**
@@ -286,7 +318,7 @@ void RaytracedRenderer::start_raytracing() {
   pt->scene = scene;
 
   // If there is no GPU scene or there is nothing in the BVH
-  if (!gpu_scene || gpu_scene->num_nodes == 0) {
+  if (!gpu_scene || !optix || gpu_scene->num_primitives == 0) { // UNREVIEWED CLAUDE CODE
     fprintf(stderr, "[PathTracer] No GPU scene uploaded; nothing to render.\n");
     state = DONE;
     // Notifies render to file to print result
@@ -301,13 +333,7 @@ void RaytracedRenderer::start_raytracing() {
   gpu_thread = std::thread(&RaytracedRenderer::raytrace_gpu, this);
 }
 
-void RaytracedRenderer::raytrace_gpu() {
-  size_t w = frameBuffer.w, h = frameBuffer.h;
-
-  fprintf(stdout, "[PathTracer] Rendering on GPU...\n"); fflush(stdout);
-  Timer timer;
-  timer.start();
-
+void RaytracedRenderer::sync_gpu_settings() {
   // Sync render settings
   // Need to just replace Raytraced Renderer at some point ngl
   // But then again this is quite literally just stapling on CUDA
@@ -317,26 +343,201 @@ void RaytracedRenderer::raytrace_gpu() {
   gpu_scene->ns_area_light = pt->ns_area_light;
   gpu_scene->samples_per_batch = pt->samplesPerBatch;
   gpu_scene->maxTolerance = (float)pt->maxTolerance;
+  {
+    const char* dbg = getenv("PT_DEBUG_ALBEDO"); // texture debug view
+    gpu_scene->debug_albedo = (dbg && dbg[0] == '1') ? 1 : 0;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Live mode (UNREVIEWED CLAUDE CODE)
+//
+// Interactive rendering for flying around with WASD. Unlike start_raytracing,
+// there is no worker thread: live_frame() runs on the GUI thread once per
+// displayed frame (from update_screen), so the Application can move the
+// camera between frames without any locking. Each frame traces as many
+// samples as fit in a time budget, adding them to the same accumulator, so
+// the image keeps getting cleaner while the camera is still. When the camera
+// moves, live_camera_moved() makes the next frame start from zero again.
+// The image is denoised (if on) and tone mapped on the GPU every frame.
+// ---------------------------------------------------------------------------
+
+// Tracing time to aim for per frame (ms). The rest of a 60 Hz frame (16.7 ms)
+// goes to denoising, tone mapping, the copy to the CPU and glDrawPixels.
+static const double kLiveTraceBudgetMs = 8.0;
+static const int kLiveMaxSamplesPerFrame = 32;
+
+void RaytracedRenderer::start_live() {
+  if (state != READY) return;
+  if (!gpu_scene || !optix || gpu_scene->num_primitives == 0) {
+    fprintf(stderr, "[PathTracer] No GPU scene uploaded; live mode needs the GPU.\n");
+    return;
+  }
+  sync_gpu_settings();
+  pt->set_frame_size(frameBuffer.w, frameBuffer.h); // sampleBuffer, for stop_live
+  live_reset = true;
+  live_show = true;
+  live_ms_per_spp = 0.0;
+  live_stats_frames = 0;
+  live_stats_timer = std::chrono::steady_clock::now();
+  state = LIVE;
+  fprintf(stdout,
+          "[PathTracer] Live mode (denoiser %s). WASD move, Q/E down/up, Shift faster,\n"
+          "             left-drag look, scroll = speed, Space = reset view,\n"
+          "             G = toggle denoiser, R = full render from here, F = leave live mode\n",
+          denoise ? "on" : "off");
+  fflush(stdout);
+}
+
+void RaytracedRenderer::stop_live() {
+  if (state != LIVE) return;
+  // Keep the last image on screen as a finished render (DONE): copy the HDR
+  // image to sampleBuffer so the exposure / tone keys work on it like on any
+  // finished render, and S can save it.
+  if (denoise)
+    optix_denoise(optix, gpu_buffers, pt->sampleBuffer.data.data());
+  else
+    render_readback(gpu_buffers, pt->sampleBuffer.data.data());
+  state = DONE;
+  fprintf(stdout, "\n[PathTracer] Left live mode (%d spp in the last image)\n", live_spp);
+  fflush(stdout);
+}
+
+void RaytracedRenderer::toggle_denoise() {
+  denoise = !denoise;
+  live_show = true;
+  fprintf(stdout, "\n[PathTracer] Denoiser %s\n", denoise ? "on" : "off");
+  fflush(stdout);
+}
+
+void RaytracedRenderer::live_frame() {
+  const int w = (int)frameBuffer.w, h = (int)frameBuffer.h;
+  if (w <= 0 || h <= 0) return;
+
+  // Camera moved (or first frame): start accumulating from zero
+  if (live_reset) {
+    render_init(gpu_buffers, w, h); // zeroes; (re)allocates on a size change
+    live_spp = 0;
+    live_reset = false;
+  }
+
+  // -s caps the samples per pixel; once reached, the frame is final until
+  // the camera moves, and the GPU idles
+  const int target = std::max(1, (int)pt->ns_aa);
+  if (live_spp < target) {
+    // As many samples as fit in the budget, using the measured cost per
+    // sample (1 on the very first frame, before there is a measurement)
+    int n = live_ms_per_spp > 0.0 ? (int)(kLiveTraceBudgetMs / live_ms_per_spp) : 1;
+    n = std::max(1, std::min(n, std::min(kLiveMaxSamplesPerFrame, target - live_spp)));
+
+    const GPUSceneView view = gpu_scene->view();
+    const GPUCamera cam = camera->to_gpu();
+    auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < n; i++)
+      optix_render(optix, view, cam, gpu_buffers); // blocks until done
+    double ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0).count();
+    // Smoothed, so one slow frame doesn't make the next one tiny
+    double per = ms / n;
+    live_ms_per_spp = live_ms_per_spp > 0.0 ? 0.8 * live_ms_per_spp + 0.2 * per : per;
+    live_spp += n;
+    live_show = true;
+  }
+
+  // New samples or new tone settings: refresh the displayed image
+  if (live_show) {
+    const Vector3D *linear = denoise ? optix_denoise_device(optix, gpu_buffers) : nullptr;
+    GPUToneMap tm;
+    tm.scale = pt->exposure;
+    tm.filmic = pt->filmic;
+    tm.white = pt->white;
+    render_tonemap(gpu_buffers, linear, tm, frameBuffer.data.data());
+    live_show = false;
+  }
+
+  glDrawPixels(frameBuffer.w, frameBuffer.h, GL_RGBA, GL_UNSIGNED_BYTE, &frameBuffer.data[0]);
+
+  // Status line about twice a second
+  live_stats_frames++;
+  double since = std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                               live_stats_timer).count();
+  if (since >= 0.5) {
+    fprintf(stdout, "\r[Live] %5.1f fps | %4d spp | %.2f ms per spp     ",
+            live_stats_frames / since, live_spp, live_ms_per_spp);
+    fflush(stdout);
+    live_stats_frames = 0;
+    live_stats_timer = std::chrono::steady_clock::now();
+  }
+}
+
+void RaytracedRenderer::raytrace_gpu() {
+  size_t w = frameBuffer.w, h = frameBuffer.h;
+
+  fprintf(stdout, "[PathTracer] Rendering on GPU (OptiX)...\n"); fflush(stdout);
+  Timer timer;
+  timer.start();
+
+  sync_gpu_settings();
   render_init(gpu_buffers, (int)w, (int)h); // (re)allocates if size changed, zeroes accumulator
   const GPUSceneView view = gpu_scene->view();
   const GPUCamera cam = camera->to_gpu();
   const int ns_aa = std::max(1, (int)pt->ns_aa);
+
+  // Shows the image so far: denoised if -D is on, then tone mapped on the GPU
+  // straight into frameBuffer. Only the final 8-bit pixels come back to the
+  // CPU; the HDR image never does. Reads exposure / filmic / white each time,
+  // so key presses during a render show up at the next update.
+  auto show = [&]() {
+    const Vector3D *linear = denoise ? optix_denoise_device(optix, gpu_buffers) : nullptr;
+    GPUToneMap tm;
+    tm.scale = pt->exposure;
+    tm.filmic = pt->filmic;
+    tm.white = pt->white;
+    render_tonemap(gpu_buffers, linear, tm, frameBuffer.data.data());
+  };
+
+  Timer display;
+  display.start();
+
   for (int s = 0; s < ns_aa; s++) {
-    if (!continueRaytracing) break; // stop() was called
-    render(view, cam, gpu_buffers);
-    fprintf(stdout, "\r[PathTracer] Progress: %5.1f%% (%d/%d spp)",
-            100.0 * (s+1) / ns_aa, (s+1), ns_aa);
-    fflush(stdout);
+    if (!continueRaytracing) {
+      fprintf(stdout, "Rendering stopped!");
+      break; // stop() was called
+    }
+    optix_render(optix, view, cam, gpu_buffers); // UNREVIEWED CLAUDE CODE
+    display.stop();  // Timer::duration() is last start() -> last stop(), so stop() first
+    if(display.duration() > 0.25){
+      show();
+      fprintf(stdout, "\r[PathTracer] Progress: %5.1f%% (%d/%d spp)",
+              100.0 * (s+1) / ns_aa, (s+1), ns_aa);
+      fflush(stdout);
+      display.start();
+    }
   }
+  display.stop();
   fprintf(stdout, "\n");
-  render_readback(gpu_buffers, pt->sampleBuffer.data.data());
-  pt->write_to_framebuffer(frameBuffer, 0, 0, w, h);
+  {
+    Timer shown;
+    shown.start();
+    show();
+    shown.stop();
+    fprintf(stdout, "[PathTracer] %s on GPU (%.4fs)\n",
+            denoise ? "Denoised + tone mapped" : "Tone mapped", shown.duration());
+  }
 
   timer.stop();
   // Camera rays only (one per pixel per sample); shadow rays aren't counted
   double camera_rays = (double)w * h * ns_aa;
   fprintf(stdout, "[PathTracer] Done! (%.4fs, %.2f M camera rays/s)\n", timer.duration(), camera_rays / timer.duration() / 1e6);
   fflush(stdout);
+
+  // Also keep the finished HDR image on the CPU (one copy, not timed above):
+  // the exposure / filmic / white keys re-tone-map a finished render from
+  // sampleBuffer without the GPU (see the 'x' / 't' / 'n' / 'm' keys).
+  if (denoise)
+    optix_denoise(optix, gpu_buffers, pt->sampleBuffer.data.data());
+  else
+    render_readback(gpu_buffers, pt->sampleBuffer.data.data());
 
   {
     // critical section for state change
@@ -527,7 +728,9 @@ void RaytracedRenderer::visualize_cell() const {
  * If the pathtracer is in VISUALIZE, handle key presses to traverse the bvh.
  */
 void RaytracedRenderer::key_press(int key) {
-  BVHNode *current = selectionHistory.top();
+  // The CPU BVH (and so the selection history) only exists once the BVH
+  // visualizer has been opened; in render mode the stack is empty.
+  BVHNode *current = selectionHistory.empty() ? nullptr : selectionHistory.top();
   switch (key) {
   case ']':
     pt->ns_aa *=2;
@@ -577,17 +780,17 @@ void RaytracedRenderer::key_press(int key) {
     fprintf(stdout, "[PathTracer] Camera focal distance increased to %f.\n", pt->camera->focalDistance);
     break;
   case KEYBOARD_UP:
-    if (current != bvh->get_root()) {
+    if (current && current != bvh->get_root()) {
         selectionHistory.pop();
     }
     break;
   case KEYBOARD_LEFT:
-    if (current->l) {
+    if (current && current->l) {
         selectionHistory.push(current->l);
     }
     break;
   case KEYBOARD_RIGHT:
-    if (current->l) {
+    if (current && current->r) {
         selectionHistory.push(current->r);
     }
     break;
@@ -599,6 +802,37 @@ void RaytracedRenderer::key_press(int key) {
     else
       fprintf(stdout, "[PathTracer] No longer in cell render mode.\n");
     break;
+
+  case 'z': case 'Z':
+  case 'x': case 'X':
+  case 't': case 'T':
+  case 'n': case 'N':
+  case 'm': case 'M': {
+    if (key == 't' || key == 'T') {
+      pt->filmic = !pt->filmic;
+    } else if (key == 'n' || key == 'N') {
+      // compress more: lower white point (first press turns it on)
+      pt->white = pt->white > 0.f ? std::max(pt->white * 0.5f, 0.25f) : 16.f;
+    } else if (key == 'm' || key == 'M') {
+      // compress less: higher white point, off past 64
+      if (pt->white > 0.f) pt->white = pt->white * 2.f > 64.f ? 0.f : pt->white * 2.f;
+    } else {
+      pt->exposure *= (key == 'x' || key == 'X') ? sqrtf(2.f) : sqrtf(0.5f);
+    }
+    if (pt->white > 0.f)
+      fprintf(stdout, "[PathTracer] Exposure %+.1f stops, filmic %s, highlight white point %g\n",
+              log2f(pt->exposure), pt->filmic ? "on" : "off", pt->white);
+    else
+      fprintf(stdout, "[PathTracer] Exposure %+.1f stops, filmic %s, highlight compression off\n",
+              log2f(pt->exposure), pt->filmic ? "on" : "off");
+    // A finished image is re-tonemapped from its samples right away; a render
+    // in progress picks the new settings up at its next display update.
+    if (state == DONE)
+      pt->write_to_framebuffer(frameBuffer, 0, 0, frameBuffer.w, frameBuffer.h);
+    else if (state == LIVE)
+      live_show = true; // re-tone-map on the GPU next frame
+    break;
+  }
 
   case 'a': case 'A':
     show_rays = !show_rays;
@@ -667,6 +901,8 @@ void RaytracedRenderer::raytrace_cell(ImageBuffer& buffer) {
 }
 
 void RaytracedRenderer::autofocus(Vector2D loc) {
+  ensure_accel();
+  pt->bvh = bvh;
   pt->autofocus(loc);
 }
 
@@ -697,9 +933,11 @@ void RaytracedRenderer::worker_thread() {
   if (continueRaytracing && workerDoneCount == numWorkerThreads) {
     timer.stop();
     fprintf(stdout, "\r[PathTracer] Rendering... 100%%! (%.4fs)\n", timer.duration());
-    fprintf(stdout, "[PathTracer] BVH traced %llu rays.\n", bvh->total_rays);
-    fprintf(stdout, "[PathTracer] Average speed %.4f million rays per second.\n", (double)bvh->total_rays / timer.duration() * 1e-6);
-    fprintf(stdout, "[PathTracer] Averaged %f intersection tests per ray.\n", (((double)bvh->total_isects)/bvh->total_rays));
+    if (bvh) { // (CPU path; the BVH is only built on demand now)
+      fprintf(stdout, "[PathTracer] BVH traced %llu rays.\n", bvh->total_rays);
+      fprintf(stdout, "[PathTracer] Average speed %.4f million rays per second.\n", (double)bvh->total_rays / timer.duration() * 1e-6);
+      fprintf(stdout, "[PathTracer] Averaged %f intersection tests per ray.\n", (((double)bvh->total_isects)/bvh->total_rays));
+    }
 
     lock_guard<std::mutex> lk(m_done);
     state = DONE;

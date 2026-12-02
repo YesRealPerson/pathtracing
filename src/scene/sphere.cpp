@@ -52,10 +52,11 @@ void Sphere::drawOutline(const Color &c, float alpha) const {
 }
 
 void Sphere::createGPU(GPUPrimitive_t* prim) const {
+  *prim = GPUPrimitive_t{};
+  prim->type = GPU_PRIM_SPHERE;
   prim->a = this->o;
   prim->b.x = this->r;
   prim->b.y = this->r2;
-  prim->type = GPU_PRIM_SPHERE;
 }
 
 } // namespace SceneObjects

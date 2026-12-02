@@ -65,6 +65,10 @@ class Primitive {
    */
   virtual void drawOutline(const Color& c, float alpha) const = 0;
 
+  /**
+   * Fill in the GPU version of this primitive (type and geometry).
+   * GPUScene::upload sets bsdf_id afterwards.
+   */
   virtual void createGPU(GPUPrimitive_t* prim) const = 0;
 
 };

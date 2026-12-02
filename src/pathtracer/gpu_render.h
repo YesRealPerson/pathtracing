@@ -11,13 +11,28 @@ struct curandStatePhilox4_32_10;
 
 namespace CGL {
 
-// Device buffers that persist across render() calls.
+// Device buffers that persist across optix_render() calls.
 struct GPURenderBuffers {
   curandStatePhilox4_32_10 *states = nullptr; // one RNG state per pixel
   Vector3D *d_out = nullptr;                  // device frame buffer
-  Vector3D *s12 = nullptr;
-  bool *converge = nullptr;
+  Vector3D *s12 = nullptr;                    // per pixel (s1, s2, # samples)
+  bool *converge = nullptr;                   // per pixel: adaptive sampling done
+  // Denoiser guides, summed like d_out (one value per sample): the albedo and
+  // the shading normal of the surface each camera ray hit first
+  Vector3D *albedo = nullptr;
+  Vector3D *normal = nullptr;
+  // Display image written by render_tonemap: one packed 8-bit RGBA pixel per
+  // entry, same layout as ImageBuffer::data
+  unsigned int *rgba = nullptr;
   int w = 0, h = 0;
+};
+
+// Display settings for render_tonemap; same meaning as PathTracer's
+// exposure / filmic / white (see HDRImageBuffer::toColor)
+struct GPUToneMap {
+  float scale = 1.f;   // linear exposure multiplier, 2^stops (-x)
+  bool filmic = false; // ACES filmic curve (-T)
+  float white = 0.f;   // highlight compression white point (-W), 0 = off
 };
 
 // Prepares buf for a new w x h render: allocates the accumulation buffer +
@@ -28,11 +43,17 @@ void render_init(GPURenderBuffers &buf, int w, int h);
 // Frees everything render_init allocated. Safe to call on empty buffers.
 void render_free(GPURenderBuffers &buf);
 
-// Traces one sample per pixel and adds it into buf.d_out. Blocks until done.
-void render(const GPUSceneView &scene, const GPUCamera cam, GPURenderBuffers &buf);
-
-// Copies the accumulator to host_out (w*h entries).
+// Copies the accumulator to host_out (w*h entries), each pixel divided by the
+// number of samples it actually took (adaptive sampling stops pixels early).
 void render_readback(const GPURenderBuffers &buf, Vector3D *host_out);
+
+// Tone maps the image on the GPU (exactly what HDRImageBuffer::toColor does on
+// the CPU) and copies only the final 8-bit RGBA pixels (w*h entries) to
+// host_out, e.g. ImageBuffer::data. The source is `linear` if given (a w*h
+// device image that is already averaged, like optix_denoise_device's output),
+// otherwise buf's accumulator divided by each pixel's sample count.
+void render_tonemap(GPURenderBuffers &buf, const Vector3D *linear,
+                    const GPUToneMap &tm, unsigned int *host_out);
 
 } // namespace CGL
 

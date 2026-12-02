@@ -8,6 +8,7 @@
 #include "scene/gl_scene/spot_light.h"
 #include "scene/gl_scene/sphere.h"
 #include "scene/gl_scene/mesh.h"
+#include "scene/gl_scene/tri_mesh.h"
 
 using Collada::CameraInfo;
 using Collada::LightInfo;
@@ -37,6 +38,10 @@ Application::Application(AppConfig config, bool gl) {
     config.pathtracer_lensRadius,
     config.pathtracer_focalDistance
   );
+  renderer->set_exposure(config.pathtracer_exposure_ev);
+  renderer->set_filmic(config.pathtracer_filmic);
+  renderer->set_white(config.pathtracer_white);
+  renderer->set_denoise(config.pathtracer_denoise);
   filename = config.pathtracer_filename;
 }
 
@@ -145,6 +150,8 @@ void Application::update_style() {
 }
 
 void Application::render() {
+  if (mode == RENDER_MODE && renderer->is_live())
+    update_fly_camera();
   update_gl_camera();
   switch (mode) {
     case EDIT_MODE:
@@ -189,7 +196,13 @@ void Application::update_gl_camera() {
 void Application::resize(size_t w, size_t h) {
   screenW = w;
   screenH = h;
-  camera.set_screen_size(w, h);
+  if (keep_file_fov) {
+    // Re-fit the file's FOV to the new aspect ratio (position is untouched).
+    camera.configure(file_camera_info, w, h);
+    canonicalCamera.configure(file_camera_info, w, h);
+  } else {
+    camera.set_screen_size(w, h);
+  }
   if (gl_window) {
     textManager.resize(w, h);
     set_projection_matrix();
@@ -233,7 +246,7 @@ void Application::load(SceneInfo* sceneInfo) {
   vector<GLScene::SceneObject *> objects;
 
   // save camera position to update camera control later
-  CameraInfo *c;
+  CameraInfo *c = nullptr;
   Vector3D c_pos = Vector3D();
   Vector3D c_dir = Vector3D();
 
@@ -264,6 +277,10 @@ void Application::load(SceneInfo* sceneInfo) {
         objects.push_back(
           init_polymesh(static_cast<PolymeshInfo&>(*instance), transform));
         break;
+      case Collada::Instance::TRIMESH:
+        objects.push_back(new GLScene::TriMesh(
+          static_cast<Collada::TriMeshInfo&>(*instance), transform));
+        break;
       case Collada::Instance::MATERIAL:
         init_material(static_cast<MaterialInfo&>(*instance));
         break;
@@ -271,6 +288,7 @@ void Application::load(SceneInfo* sceneInfo) {
   }
 
   scene = new GLScene::Scene(objects, lights);
+  scene->textures = sceneInfo->textures;
 
   const BBox& bbox = scene->get_bbox();
   if (!bbox.empty()) {
@@ -281,6 +299,17 @@ void Application::load(SceneInfo* sceneInfo) {
     double view_distance = canonical_view_distance * 2;
     double min_view_distance = canonical_view_distance / 10.0;
     double max_view_distance = canonical_view_distance * 20.0;
+
+    if (c && c->has_world_pose) {
+      // Exact camera from the file (glTF). The camera is an orbit camera, so
+      // put the orbit target straight ahead of the saved position; the view
+      // then starts exactly where the file says and orbits around that point.
+      c_dir = -c->world_view_dir.unit();  // direction from target to camera
+      view_distance = canonical_view_distance;
+      target = c->world_position - c_dir * view_distance;
+      keep_file_fov = true;
+      file_camera_info = *c;
+    }
 
     canonicalCamera.place(target,
                           acos(c_dir.y),
@@ -356,8 +385,32 @@ GLScene::SceneObject *Application::init_polymesh(
   return new GLScene::Mesh(polymesh, transform);
 }
 
+// Live mode: move the camera by the WASD / Q / E keys held down, scaled by
+// the time since the last frame so speed doesn't depend on the frame rate.
+// (UNREVIEWED CLAUDE CODE)
+void Application::update_fly_camera() {
+  auto now = std::chrono::steady_clock::now();
+  double dt = std::chrono::duration<double>(now - last_fly_update).count();
+  last_fly_update = now;
+  dt = std::min(dt, 0.1); // after a stall, don't jump far
+
+  // GLFW key codes for letters are their uppercase ASCII values
+  double right = (key_held['D'] ? 1 : 0) - (key_held['A'] ? 1 : 0);
+  double forward = (key_held['W'] ? 1 : 0) - (key_held['S'] ? 1 : 0);
+  double up = (key_held['E'] ? 1 : 0) - (key_held['Q'] ? 1 : 0);
+  if (right == 0 && forward == 0 && up == 0)
+    return;
+
+  const bool fast = key_held[340] || key_held[344]; // GLFW_KEY_LEFT_SHIFT / RIGHT_SHIFT
+  const double step = fly_speed * (fast ? 4.0 : 1.0) * dt;
+  camera.fly(right * step, up * step, forward * step);
+  renderer->live_camera_moved();
+}
+
 void Application::set_scroll_rate() {
   scroll_rate = canonical_view_distance / 10;
+  // Live mode: cross a quarter of the scene's view distance per second
+  fly_speed = canonical_view_distance / 4;
 }
 
 void Application::init_material(MaterialInfo& material) {
@@ -387,6 +440,12 @@ void Application::scroll_event(float offset_x, float offset_y) {
       camera.move_forward(-offset_y * scroll_rate);
       break;
     case RENDER_MODE:
+      if (renderer->is_live()) {
+        // Live mode: the wheel sets the fly speed
+        fly_speed *= pow(1.25, offset_y);
+        fprintf(stdout, "\n[Live] Fly speed %.3g units/s\n", fly_speed);
+        fflush(stdout);
+      }
       break;
   }
 }
@@ -423,10 +482,49 @@ void Application::mouse_event(int key, int event, unsigned char mods) {
 }
 
 void Application::keyboard_event(int key, int event, unsigned char mods) {
+  // Held keys for live mode's fly controls (presses, repeats and releases
+  // all arrive here)
+  if (key >= 0 && key < (int)(sizeof(key_held) / sizeof(key_held[0]))) {
+    if (event == EVENT_PRESS) key_held[key] = true;
+    else if (event == EVENT_RELEASE) key_held[key] = false;
+  }
+
+  // Live mode keys (UNREVIEWED CLAUDE CODE). WASD / Q / E / Shift are read
+  // every frame from key_held by update_fly_camera, so they aren't here.
+  if (mode == RENDER_MODE && renderer->is_live()) {
+    if (event != EVENT_PRESS) return;
+    switch (key) {
+      case 'F': // leave live mode, keeping the last image
+        renderer->stop_live();
+        break;
+      case 'R': // full-quality render from the current view
+        renderer->stop();
+        renderer->start_raytracing();
+        break;
+      case 'G':
+        renderer->toggle_denoise();
+        break;
+      case ' ':
+        reset_camera();
+        renderer->live_camera_moved();
+        break;
+      // exposure / tone curve: same as in a finished render
+      case 'Z': case 'X': case 'T': case 'N': case 'M':
+        renderer->key_press(key);
+        break;
+    }
+    return;
+  }
+
   switch (mode) {
     case RENDER_MODE:
       if (event == EVENT_PRESS) {
         switch (key) {
+          case 'f': case 'F': // fly around in live mode (GPU)
+            renderer->stop();
+            renderer->start_live();
+            last_fly_update = std::chrono::steady_clock::now();
+            break;
           case 'e': case 'E':
             to_edit_mode();
             break;
@@ -451,7 +549,13 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
             renderer->key_press(key);
             renderer->start_raytracing();
             break;
-          case 'C': 
+          case 'C':
+          // exposure / tone curve: display only, no re-render
+          case 'z': case 'Z':
+          case 'x': case 'X':
+          case 't': case 'T':
+          case 'n': case 'N':
+          case 'm': case 'M':
             renderer->key_press(key);
             break;
           case 'r': case 'R':
@@ -570,7 +674,7 @@ void Application::mouse_released(e_mouse_button b) {
       }
       break;
     case RIGHT:
-      if (mode == RENDER_MODE) {
+      if (mode == RENDER_MODE && !renderer->is_live()) {
         renderer->autofocus(Vector2D(mouseX, screenH - mouseY));
         renderer->stop();
         renderer->start_raytracing();
@@ -588,6 +692,15 @@ void Application::mouse_released(e_mouse_button b) {
   When in visualization mode, rotate.
 */
 void Application::mouse1_dragged(float x, float y) {
+  if (mode == RENDER_MODE && renderer->is_live()) {
+    // Live mode: look around from where the camera is (same angle scale as
+    // the orbit drag below)
+    float dx = (x - mouseX);
+    float dy = (y - mouseY);
+    camera.look_by(-dy * (PI / screenH), -dx * (PI / screenW));
+    renderer->live_camera_moved();
+    return;
+  }
   if (mode == RENDER_MODE) {
     renderer->cell_br = Vector2D(x, screenH - y);
     return;
