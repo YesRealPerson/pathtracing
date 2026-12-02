@@ -23,6 +23,7 @@ struct OptixLaunchParams {
   bool *converge;                    // GPURenderBuffers::converge
   Vector3D *albedo_accum;            // GPURenderBuffers::albedo (denoiser guide)
   Vector3D *normal_accum;            // GPURenderBuffers::normal (denoiser guide)
+  Vector3D *first_pos;               // GPURenderBuffers::first_pos (motion vectors)
   curandStatePhilox4_32_10 *states;  // GPURenderBuffers::states
   int w, h;
   OptixTraversableHandle handle;     // OptiX's BVH over scene.primitives (the IAS)

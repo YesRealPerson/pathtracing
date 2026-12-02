@@ -73,21 +73,29 @@ namespace CGL
     buf.converge = nullptr;
     buf.albedo = nullptr;
     buf.normal = nullptr;
+    if (buf.first_pos)
+      CUDA_CALL(cudaFree(buf.first_pos));
+    buf.first_pos = nullptr;
     if (buf.rgba)
       CUDA_CALL(cudaFree(buf.rgba));
     buf.rgba = nullptr;
     buf.w = buf.h = 0;
   }
 
-  void render_init(GPURenderBuffers &buf, int w, int h)
+  void render_init(GPURenderBuffers &buf, int w, int h, bool reseed)
   {
     if (w <= 0 || h <= 0)
       return;
-    // Already set up at this size: keep the RNG streams going, just reset
-    // the accumulator for a fresh render
+    // Already set up at this size: keep the RNG streams going (or restart
+    // them, if asked), just reset the accumulator for a fresh render
     size_t pixels = (size_t)w * h;
     if (buf.states && buf.d_out && buf.w == w && buf.h == h)
     {
+      if (reseed)
+      {
+        curand_setup<<<grid_for(w, h), kBlock>>>(buf.states, w, h);
+        CUDA_CALL(cudaGetLastError());
+      }
       CUDA_CALL(cudaMemset(buf.d_out, 0, pixels * sizeof(Vector3D)));
       CUDA_CALL(cudaMemset(buf.s12, 0, pixels * sizeof(Vector3D)));
       CUDA_CALL(cudaMemset(buf.converge, 0, pixels * sizeof(bool)));
@@ -108,6 +116,8 @@ namespace CGL
     CUDA_CALL(cudaMemset(buf.albedo, 0, pixels * sizeof(Vector3D)));
     CUDA_CALL(cudaMalloc(&buf.normal, pixels * sizeof(Vector3D)));
     CUDA_CALL(cudaMemset(buf.normal, 0, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMalloc(&buf.first_pos, pixels * sizeof(Vector3D)));
+    CUDA_CALL(cudaMemset(buf.first_pos, 0, pixels * sizeof(Vector3D)));
     CUDA_CALL(cudaMalloc(&buf.rgba, pixels * sizeof(unsigned int)));
     buf.w = w;
     buf.h = h;

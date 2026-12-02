@@ -347,6 +347,8 @@ void RaytracedRenderer::sync_gpu_settings() {
     const char* dbg = getenv("PT_DEBUG_ALBEDO"); // texture debug view
     gpu_scene->debug_albedo = (dbg && dbg[0] == '1') ? 1 : 0;
   }
+  gpu_scene->clamp_max = 0.f; // unbiased for full renders; live_frame sets its own
+  gpu_scene->sky = sky;
 }
 
 // ---------------------------------------------------------------------------
@@ -366,6 +368,9 @@ void RaytracedRenderer::sync_gpu_settings() {
 // goes to denoising, tone mapping, the copy to the CPU and glDrawPixels.
 static const double kLiveTraceBudgetMs = 8.0;
 static const int kLiveMaxSamplesPerFrame = 32;
+// Firefly clamp: a sample's luminance is capped at this many times the
+// brightness that displays as white at the current exposure
+static const float kLiveClampWhites = 8.f;
 
 void RaytracedRenderer::start_live() {
   if (state != READY) return;
@@ -377,6 +382,7 @@ void RaytracedRenderer::start_live() {
   pt->set_frame_size(frameBuffer.w, frameBuffer.h); // sampleBuffer, for stop_live
   live_reset = true;
   live_show = true;
+  live_dn_reset = true;
   live_ms_per_spp = 0.0;
   live_stats_frames = 0;
   live_stats_timer = std::chrono::steady_clock::now();
@@ -384,8 +390,9 @@ void RaytracedRenderer::start_live() {
   fprintf(stdout,
           "[PathTracer] Live mode (denoiser %s). WASD move, Q/E down/up, Shift faster,\n"
           "             left-drag look, scroll = speed, Space = reset view,\n"
-          "             G = toggle denoiser, R = full render from here, F = leave live mode\n",
-          denoise ? "on" : "off");
+          "             G = toggle denoiser, R = full render from here, F = leave live mode\n"
+          "             C = firefly clamp (%s), V = fixed random sequence (%s)\n",
+          denoise ? "on" : "off", live_clamp ? "on" : "off", live_fixed_seed ? "on" : "off");
   fflush(stdout);
 }
 
@@ -406,7 +413,22 @@ void RaytracedRenderer::stop_live() {
 void RaytracedRenderer::toggle_denoise() {
   denoise = !denoise;
   live_show = true;
+  live_dn_reset = true; // the history (if any) is from before it was turned off
   fprintf(stdout, "\n[PathTracer] Denoiser %s\n", denoise ? "on" : "off");
+  fflush(stdout);
+}
+
+void RaytracedRenderer::toggle_live_clamp() {
+  live_clamp = !live_clamp;
+  live_reset = true; // the accumulated samples were taken with the old setting
+  fprintf(stdout, "\n[Live] Firefly clamp %s\n", live_clamp ? "on" : "off");
+  fflush(stdout);
+}
+
+void RaytracedRenderer::toggle_live_fixed_seed() {
+  live_fixed_seed = !live_fixed_seed;
+  live_reset = true;
+  fprintf(stdout, "\n[Live] Fixed random sequence %s\n", live_fixed_seed ? "on" : "off");
   fflush(stdout);
 }
 
@@ -414,12 +436,18 @@ void RaytracedRenderer::live_frame() {
   const int w = (int)frameBuffer.w, h = (int)frameBuffer.h;
   if (w <= 0 || h <= 0) return;
 
-  // Camera moved (or first frame): start accumulating from zero
+  // Camera moved (or first frame): start accumulating from zero. With the
+  // fixed random sequence, the RNG restarts too, so every frame after a move
+  // draws the same random numbers and the noise doesn't flicker.
   if (live_reset) {
-    render_init(gpu_buffers, w, h); // zeroes; (re)allocates on a size change
+    render_init(gpu_buffers, w, h, live_fixed_seed); // zeroes; (re)allocates on a size change
     live_spp = 0;
     live_reset = false;
   }
+
+  // Firefly clamp, relative to what the current exposure shows as white
+  gpu_scene->clamp_max =
+      live_clamp ? kLiveClampWhites / std::max(pt->exposure, 1e-6f) : 0.f;
 
   // -s caps the samples per pixel; once reached, the frame is final until
   // the camera moves, and the GPU idles
@@ -446,7 +474,13 @@ void RaytracedRenderer::live_frame() {
 
   // New samples or new tone settings: refresh the displayed image
   if (live_show) {
-    const Vector3D *linear = denoise ? optix_denoise_device(optix, gpu_buffers) : nullptr;
+    // Temporal denoiser: blends in the previous frame's result (warped by the
+    // camera motion), so the low-sample frames while moving don't boil
+    const Vector3D *linear = nullptr;
+    if (denoise) {
+      linear = optix_denoise_temporal(optix, gpu_buffers, camera->to_gpu(), live_dn_reset);
+      live_dn_reset = false;
+    }
     GPUToneMap tm;
     tm.scale = pt->exposure;
     tm.filmic = pt->filmic;

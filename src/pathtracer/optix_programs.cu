@@ -152,13 +152,23 @@ extern "C" __global__ void __raygen__render()
     return;
 
   curandStatePhilox4_32_10_t rng = lp().states[id];
-  Vector3D albedo, normal;
+  Vector3D albedo, normal, pos;
   Vector3D L_out = trace_pixel(lp().scene, OptixTracer{}, lp().cam,
-                               x, y, lp().w, lp().h, &rng, &albedo, &normal);
+                               x, y, lp().w, lp().h, &rng, &albedo, &normal, &pos);
+  // Firefly clamp (live mode): rare, very bright samples (a lucky bounce
+  // into a light, Russian roulette's 1/0.65 boosts) would otherwise sit in
+  // the average for many frames and get smeared into blobs by the denoiser
+  if (lp().scene.clamp_max > 0.f)
+  {
+    float lum = L_out.illum();
+    if (lum > lp().scene.clamp_max)
+      L_out = L_out * (lp().scene.clamp_max / lum);
+  }
   lp().accum[id] += L_out;
   // Denoiser guides: summed per sample like accum, averaged in optix_denoise
   lp().albedo_accum[id] += albedo;
   lp().normal_accum[id] += normal;
+  lp().first_pos[id] = pos; // latest sample only (motion vectors)
 
   // Adaptive sampling: track (s1, s2, # samples) of the illuminance and stop
   // the pixel once the 95% confidence interval is within maxTolerance.

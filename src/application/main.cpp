@@ -37,6 +37,8 @@ void usage(const char *binaryName) {
   printf("  -x  <FLOAT>      Exposure in stops (image scaled by 2^x, default 0)\n");
   printf("  -T               Filmic (ACES) tone mapping instead of clipping\n");
   printf("  -D               Denoise the result (OptiX AI denoiser)\n");
+  printf("  -K  <R> <G> <B>  Constant sky radiance for rays that leave the scene\n"
+         "                   (GPU; default 0 0 0 = black)\n");
   printf("  -W  <WHITE>      Highlight compression: brightness WHITE (after\n"
          "                   exposure) maps to white, hue kept. 0 = off\n");
   printf("  -f  <FILENAME>   Image (.png) file to save output to in windowless "
@@ -129,11 +131,20 @@ int main(int argc, char **argv) {
       config.pathtracer_accumulate_bounces = settings.pathtracer_accumulate_bounces;
     }
   } else {
-    while ((opt = getopt(argc, argv, "s:l:t:m:o:e:h:H:f:r:c:b:d:a:p:x:TW:D")) !=
+    while ((opt = getopt(argc, argv, "s:l:t:m:o:e:h:H:f:r:c:b:d:a:p:x:TW:DK:")) !=
            -1) { // for each option...
       switch (opt) {
       case 'D':
         config.pathtracer_denoise = true;
+        break;
+      case 'K': // -K <r> <g> <b>: constant sky radiance
+        if (optind + 1 >= argc) {
+          usage(argv[0]);
+          return 1;
+        }
+        config.pathtracer_sky = Vector3D(atof(argv[optind - 1]), atof(argv[optind]),
+                                         atof(argv[optind + 1]));
+        optind += 2;
         break;
       case 'x':
         config.pathtracer_exposure_ev = (float)atof(optarg);

@@ -8,4 +8,5 @@ out
 Debug
 build.bat
 tools
-marathon_menu.glb
+glb/large/
+blend/
