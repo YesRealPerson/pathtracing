@@ -347,6 +347,20 @@ void Application::reset_camera() {
   camera.copy_placement(canonicalCamera);
 }
 
+void Application::change_fov(double delta_degrees) {
+  camera.set_v_fov(camera.v_fov() + delta_degrees);
+  if (keep_file_fov) {
+    // resize() re-fits the file's FOV, so make the new one stick
+    file_camera_info.vFov = camera.v_fov();
+    file_camera_info.hFov = camera.h_fov();
+  }
+  if (gl_window)
+    set_projection_matrix();
+  fprintf(stdout, "\n[Camera] FOV %.1f deg vertical, %.1f deg horizontal\n",
+          camera.v_fov(), camera.h_fov());
+  fflush(stdout);
+}
+
 GLScene::SceneLight *Application::init_light(LightInfo& light,
                                         const Matrix4x4& transform) {
   switch(light.light_type) {
@@ -519,6 +533,10 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
         reset_camera();
         renderer->live_camera_moved();
         break;
+      case '9': case '0': // zoom in (narrower FOV) / out
+        change_fov(key == '9' ? -5.0 : 5.0);
+        renderer->live_camera_moved();
+        break;
       // exposure / tone curve: same as in a finished render
       case 'Z': case 'X': case 'T': case 'N': case 'M':
         renderer->key_press(key);
@@ -575,6 +593,11 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
             break;
           case 'd': case 'D':
             camera.dump_settings(filename + "_cam_settings.txt");
+            break;
+          case '9': case '0': // zoom in (narrower FOV) / out, re-render
+            renderer->stop();
+            change_fov(key == '9' ? -5.0 : 5.0);
+            renderer->start_raytracing();
             break;
         }
       }

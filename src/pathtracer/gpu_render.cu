@@ -131,6 +131,18 @@ namespace CGL
     CUDA_CALL(cudaDeviceSynchronize());
   }
 
+  void render_sample_counts(const GPURenderBuffers &buf, int *host_out)
+  {
+    if (!buf.s12)
+      return;
+    size_t pixels = (size_t)buf.w * buf.h;
+    std::vector<Vector3D> s12(pixels);
+    CUDA_CALL(cudaMemcpy(s12.data(), buf.s12, pixels * sizeof(Vector3D),
+                         cudaMemcpyDeviceToHost));
+    for (size_t i = 0; i < pixels; i++)
+      host_out[i] = (int)(s12[i].z + 0.5f); // s12.z = samples this pixel took
+  }
+
   void render_readback(const GPURenderBuffers &buf, Vector3D *host_out)
   {
     if (!buf.d_out || !buf.s12)

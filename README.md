@@ -1,12 +1,15 @@
-Notepad of useful commands because lol
-./build/pathtracer.exe -r 800 600 -a 64 0.05 -s 2048 -l 1 -m 5 ./dae/sky/CBbunny.dae
-./build/pathtracer.exe -r 800 600 -a 64 0.05 -s 2048 -l 1 -m 5 .\glb\CBbunny.glb
-./build/pathtracer.exe -r 1920 1080 -a 64 0.05 -s 2048 -l 1 -m 5 .\glb\CBbunny.glb
-./build/pathtracer.exe -r 1920 1080 -a 64 0.05 -s 2048 -l 1 -m 5 .\glb\marathon_menu.glb
-
 # NOTE
-This branch is heavily edited by Claude to read in .glb files. DO NOT MERGE THIS BRANCH INTO MAIN UNTIL EVERYTHING ELSE IS DONE.
-This branch will be pulled purely for demonstration purposes later.
+This branch is edited by Claude to read in glTF files and replace BVH building and intersections with OptiX. For more detail on what changed read `CHANGES.md`.
+
+This branch is effectively for demonstration purposes. We believe we've made all of the features covered by OptiX (besides the denoising model) thus we are hooking in OptiX for demonstration purposes of extremely optimized hardware acceleration.
+
+glTF loading is purely to introduce more complex scenes because exporting from DAE out of Blender was not working properly.
+
+<img src="./renders/rapture1.png">
+<img src="./renders/rapture2.png">
+<img src="./renders/rapture3.png">
+
+# Old README, see the "pure" branch
 
 ## Acknowledgements
 Claude was used for a lot of debugging, and pointing out design flaws when it saw them while debugging 💀. Also it made the CMake file because I don't know how to do that.
@@ -60,68 +63,10 @@ GPU versions for the following
 1. Ray
 2. Intersect
 3. intersect_triangle
-4. intersect_sphere TODO
+4. intersect_sphere
 5. intersect_bbox
 6. intersect_scene
 
 ## Important Changes
 1. Replaced CPU rendering code for GPU code (see changes to application.cpp and raytraced_renderer.cpp, namely set_up_pathtracer, raytrace_gpu, and start_raytracing)
 2. Added createGPU functions for all primitives, see comment in gpu_scene.h:19
-
-## Main TODOs
-Finish up realtime
-1. Sphere intersection
-2. Live Camera Movement
-Stretch goals
-3. ReSTIR
-4. ReSTIR GI
-5. ReSTIR PT
-
-# CLAUDE README STUFF (not human written)
-
-## Leftover Claude code
-
-| Location | Marker | What it is |
-|---|---|---|
-| [gpu_scene.h:137-141](src/pathtracer/gpu_scene.h#L137-L141) | to be deleted | `upload_dummy_bvh()` declaration. |
-| [gpu_scene.cu:120-195](src/pathtracer/gpu_scene.cu#L120-L195) | unreviewed, to be deleted | `upload_dummy_bvh()`: copies primitives back to compute scene bounds, uploads one leaf covering every primitive. |
-| [gpu_intersect.cuh:100-152](src/pathtracer/gpu_intersect.cuh#L100-L152) | unreviewed, to be deleted | `intersect_scene()` / `has_intersection_scene()`: brute-force loop over every leaf in the node array, no culling. `render_kernel` uses both. |
-
-## glTF / .glb scenes
-
-`.glb` and `.gltf` files now load alongside `.dae`; the loader is picked by
-file extension:
-
-- **Loading:** meshes skip the half-edge mesh, so messy geometry loads.
-  Base-color and emissive textures work, including `KHR_texture_transform`.
-  Point, spot and sun lights use physical units (÷683 lm/W, matching Blender),
-  and the file's camera and FOV are kept.
-- **GPU memory:** triangles are now 16 B indexed instead of 80 B. On a
-  3.9M-triangle scene, host RAM dropped from 2.2 GB to 0.56 GB.
-- **New options:** `-x <stops>` for exposure, `-T` for a filmic tone curve,
-  and `PT_DEBUG_ALBEDO=1` for a texture debug view.
-- **Renderer fixes for all scenes:** double-sided shading, NaN black pixels,
-  and adaptive sampling stopping at black.
-- **Still diffuse-only on the GPU:** mirror and glass render black.
-
-Details, verification against Blender, and next steps:
-[src/scene/gltf/README.md](src/scene/gltf/README.md).
-
-## Depreciated
-`raytrace_tile` / `worker_thread` are still defined but unused
-
-## GPU TODOs
-
-| Location | TODO |
-|---|---|
-| [gpu_intersect.cuh:75](src/pathtracer/gpu_intersect.cuh#L75) | `intersect_sphere`: not written, so spheres are invisible (no hits, no shadows). |
-
-Not yet on the GPU:
-- Sphere, mesh and environment lights upload as `GPU_LIGHT_UNKNOWN` and `render_kernel` skips them (spot lights are now `GPU_LIGHT_SPOT`). Rays that miss return black.
-- Only `EMISSIVE` and `DIFFUSE` BSDFs exist on the GPU (`bsdf_f` returns 0 for anything else).
-
-## Minor issues (not blocking)
-
-- `render` seeds every pixel with the same fixed seed (184) on every call and never writes the RNG state back, so re-rendering gives identical noise. Fine for now; matters once batches/progressive rendering accumulate samples.
-- `render_kernel`'s light-sample loop reuses `i` as its counter, shadowing the `ns_aa` loop's `i`. Harmless, but easy to trip on when adding bounces.
-- `render` returns early when `num_nodes == 0`, leaving the previous contents of `sampleBuffer` in the frame.

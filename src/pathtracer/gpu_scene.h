@@ -43,10 +43,18 @@ typedef struct GPUCamera {
   float nclip, fclip;
 } GPUCamera_t;
 
-// Emission & Diffuse only for now, and maybe forever
+// MIRROR and GLASS are delta (perfectly specular) BSDFs: no light sampling
+// at their hits, one scattered direction per sample
 typedef enum BSDFType{
   EMISSIVE,
-  DIFFUSE
+  DIFFUSE,
+  MIRROR, // reflectance = mirror color
+  GLASS,  // reflectance = transmittance (tint), ior below
+  // glTF metallic-roughness: GGX microfacet specular (Smith masking, Schlick
+  // Fresnel) over a Lambertian diffuse base. reflectance = base color;
+  // metallic / roughness below, multiplied by mr_tex (G = roughness,
+  // B = metallic) when present. Not a delta BSDF.
+  PBR
 } BSDFType_t;
 
 // One texture in the scene: a w x h block of packed RGBA8 texels
@@ -96,6 +104,14 @@ typedef struct GPUBSDF {
   int alpha_mode;      // GPUAlphaMode; alpha comes from base_tex's alpha channel
   float alpha_cutoff;  // MASK only
   float alpha_factor;  // baseColorFactor.a
+  float ior;           // GLASS: index of refraction (outside is 1)
+  float metallic;      // PBR only
+  float roughness;     // PBR only: perceptual roughness (GGX alpha = roughness^2)
+  GPUTexRef mr_tex;    // PBR: metallic-roughness texture (linear, G/B channels)
+  // Tangent-space normal map (linear, glTF/OpenGL convention: +Y = up in the
+  // image), any non-emitter type. Tangents come from the triangle's UVs.
+  GPUTexRef normal_tex;
+  float normal_scale;  // glTF normalTexture.scale
 } GPUBSDF_t;
 
 typedef enum GPULightType {
@@ -120,6 +136,10 @@ typedef struct GPULight {
   int inv_square;
   float range;
   float cos_inner, cos_outer; // spot cone
+  // Light selection (set by GPUScene::upload, see light_pick_weight): each
+  // shading point samples ONE light, picked with probability pick_pmf.
+  // pick_cdf is the running sum up to and including this light.
+  float pick_pmf, pick_cdf;
 } GPULight_t;
 
 // Pointers/information needed for GPU kernels
@@ -139,6 +159,8 @@ typedef struct GPUSceneView {
   int ns_area_light;  // samples per area light
   int samples_per_batch; // samples between adaptive sampling convergence checks
   float maxTolerance;    // adaptive sampling convergence tolerance
+  float adapt_exposure;  // linear exposure (-x), so the convergence test sees
+                         // brightness as displayed
 
   // Debug: 1 = output the textured base color at the first hit instead of
   // lighting (set with the environment variable PT_DEBUG_ALBEDO=1).
@@ -161,6 +183,7 @@ struct GPUScene {
   size_t ns_area_light = 1;  // samples per area light
   size_t samples_per_batch = 32; // samples between adaptive sampling convergence checks
   float maxTolerance = 0.05f;    // adaptive sampling convergence tolerance
+  float adapt_exposure = 1.f;    // see GPUSceneView::adapt_exposure
   int debug_albedo = 0;          // see GPUSceneView::debug_albedo
   float clamp_max = 0.f;         // see GPUSceneView::clamp_max
   Vector3D sky = Vector3D(0.f);  // see GPUSceneView::sky
@@ -227,6 +250,7 @@ struct GPUScene {
     v.ns_area_light = (int)ns_area_light;
     v.samples_per_batch = (int)samples_per_batch;
     v.maxTolerance = maxTolerance;
+    v.adapt_exposure = adapt_exposure;
     v.debug_albedo = debug_albedo;
     v.clamp_max = clamp_max;
     v.sky = sky;

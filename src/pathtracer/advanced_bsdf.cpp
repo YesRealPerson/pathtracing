@@ -79,6 +79,56 @@ Vector3D MicrofacetBSDF::sample_f(const Vector3D wo, Vector3D* wi, double* pdf) 
   return MicrofacetBSDF::f(wo, *wi);
 }
 
+// The GPU has one microfacet model (GGX, Schlick Fresnel; see PBR in
+// gpu_pathtrace.cuh). A conductor maps onto it as a fully metallic surface
+// whose color is the conductor's reflectance at normal incidence,
+// ((eta - 1)^2 + k^2) / ((eta + 1)^2 + k^2) per channel. Beckmann alpha is
+// used as the GGX alpha (roughness = sqrt(alpha)); the two lobes are close.
+void MicrofacetBSDF::createGPU(GPUBSDF_t* bsdf) const {
+  Vector3D f0;
+  for (int c = 0; c < 3; c++) {
+    double n = eta[c], kk = k[c];
+    f0[c] = (float)(((n - 1) * (n - 1) + kk * kk) / ((n + 1) * (n + 1) + kk * kk));
+  }
+  bsdf->type = PBR;
+  bsdf->reflectance = f0;
+  bsdf->radiance = Vector3D();
+  bsdf->metallic = 1.f;
+  bsdf->roughness = (float)sqrt(std::max(alpha, 0.0));
+  bsdf->mr_tex = gpu_no_texture();
+}
+
+// PBR BSDF //
+
+Vector3D PBRBSDF::f(const Vector3D wo, const Vector3D wi) {
+  return base_color * ((1.0 - metallic) / PI);  // diffuse part only (CPU)
+}
+
+Vector3D PBRBSDF::sample_f(const Vector3D wo, Vector3D* wi, double* pdf) {
+  *wi = sampler.get_sample(pdf);
+  return f(wo, *wi);
+}
+
+void PBRBSDF::createGPU(GPUBSDF_t* bsdf) const {
+  bsdf->type = PBR;
+  bsdf->reflectance = base_color;
+  bsdf->radiance = Vector3D();
+  bsdf->metallic = (float)metallic;
+  bsdf->roughness = (float)roughness;
+  bsdf->mr_tex = metallic_roughness_tex;
+}
+
+void PBRBSDF::render_debugger_node()
+{
+  if (ImGui::TreeNode(this, "PBR BSDF"))
+  {
+    DragDouble3("Base color", &base_color[0], 0.005);
+    DragDouble("Metallic", &metallic, 0.005);
+    DragDouble("Roughness", &roughness, 0.005);
+    ImGui::TreePop();
+  }
+}
+
 void MicrofacetBSDF::render_debugger_node()
 {
   if (ImGui::TreeNode(this, "Micofacet BSDF"))

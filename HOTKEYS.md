@@ -42,6 +42,7 @@ start again. Display settings apply right away, without re-rendering.
 | `.` (`>`) / `,` (`<`) | Max ray depth +1 / −1 | re-render |
 | `H` | Toggle direct lighting: hemisphere vs. importance sampling (CPU path) | re-render |
 | `K` / `L` | Lens radius −0.05 / +0.05 | re-render |
+| `9` / `0` | Field of view −5° / +5° (vertical; zoom in / out) | re-render |
 | `;` / `'` | Focal distance −0.1 / +0.1 | re-render |
 | `X` / `Z` | Exposure +½ stop / −½ stop | display only |
 | `T` | Toggle filmic (ACES) tone curve | display only |
@@ -76,6 +77,7 @@ camera is still, up to `-s` samples per pixel, and restarts whenever it moves.
 | Left drag | Look around |
 | Scroll | Fly speed ×1.25 / ÷1.25 |
 | `Space` | Reset camera |
+| `9` / `0` | Field of view −5° / +5° (zoom in / out) |
 | `G` | Toggle denoiser (temporal while in live mode) |
 | `C` | Toggle firefly clamp: caps each sample at 8× the exposure's white (on by default) |
 | `V` | Toggle fixed random sequence: same random numbers after every move, so noise doesn't flicker (on by default) |
@@ -105,7 +107,7 @@ or `.gltf`.
 |---|---|
 | `-s <n>` | samples per pixel (maximum, when adaptive sampling is on) |
 | `-a <batch> <tol>` | adaptive sampling: check every `<batch>` samples, and stop a pixel once its 95% confidence interval is within `<tol>` × its mean (e.g. `-a 64 0.05`) |
-| `-l <n>` | area light samples |
+| `-l <n>` | light samples (shadow rays) per hit; on the GPU each picks one light by RIS among 32 candidates |
 | `-m <n>` | max ray depth |
 | `-o <0/1>` | accumulate bounces of light |
 | `-D` | denoise the result with the OptiX AI denoiser (GPU) |

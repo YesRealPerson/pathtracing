@@ -40,9 +40,6 @@ using namespace Collada;
 
 namespace {
 
-// Metallic surfaces at or below this roughness become a perfect MirrorBSDF.
-const float kMirrorRoughness = 0.1f;
-
 // glTF light intensities are photometric (candela, lux). The renderer works
 // in radiometric units (like emission strengths, which glTF and Blender
 // treat as radiance), so divide by the luminous efficacy 683 lm/W. This is
@@ -131,7 +128,7 @@ struct Loader {
   size_t n_unique_tris = 0, n_scene_tris = 0, n_vertices = 0;
   size_t n_dropped_tris = 0, n_bad_index_tris = 0;
   size_t n_skipped_non_tri = 0, n_skipped_unreadable = 0;
-  size_t n_diffuse = 0, n_mirror = 0, n_glass = 0, n_emissive = 0;
+  size_t n_pbr = 0, n_glass = 0, n_emissive = 0, n_normal_mapped = 0, n_mr_textured = 0;
   size_t n_textured = 0, n_textured_emission = 0, n_alpha = 0;
   size_t n_tex_unsupported = 0, n_tex_other_uv = 0, n_tex_decode_failed = 0;
   size_t n_prims_without_uv = 0, n_vertex_colors = 0;
@@ -217,17 +214,21 @@ GPUTexRef Loader::texture_ref(const cgltf_texture_view& view) {
     1. emissive (factor * KHR_materials_emissive_strength) > 0, and neither an
        emissive nor a base color texture          -> EmissionBSDF
     2. KHR_materials_transmission factor > 0.5     -> GlassBSDF (KHR_materials_ior)
-    3. metallic >= 0.5 and roughness <= 0.1        -> MirrorBSDF(baseColor)
-    4. otherwise                                   -> DiffuseBSDF(baseColor)
-  Base color textures multiply the reflectance. A textured emitter (rule 1 with
-  textures) becomes a DiffuseBSDF that also emits (gpu_emission), with the
-  emissive texture multiplying the emission. Metallic/roughness, normal,
-  occlusion and clearcoat textures are not used.
+    3. otherwise                                   -> PBRBSDF: GGX microfacet
+       specular + Lambert diffuse, mixed by metallic (glTF's own BRDF)
+  Base color textures multiply the reflectance; the metallic-roughness texture
+  multiplies metallic (B) and roughness (G). The normal texture (with its
+  scale) perturbs the shading normal of every non-emitter. A textured emitter
+  (rule 1 with textures) becomes a PBRBSDF that also emits (gpu_emission),
+  with the emissive texture multiplying the emission. Occlusion (the path
+  tracer finds it itself), clearcoat, sheen and specular extensions are not
+  used.
 */
 BSDF* Loader::make_bsdf(const cgltf_material& m) {
   Vector3D base(1, 1, 1);           // glTF spec defaults
   float metallic = 1, roughness = 1;
   const cgltf_texture_view* base_view = nullptr;
+  const cgltf_texture_view* mr_view = nullptr;
 
   if (m.has_pbr_metallic_roughness) {
     const cgltf_pbr_metallic_roughness& pbr = m.pbr_metallic_roughness;
@@ -235,6 +236,7 @@ BSDF* Loader::make_bsdf(const cgltf_material& m) {
     metallic = pbr.metallic_factor;
     roughness = pbr.roughness_factor;
     base_view = &pbr.base_color_texture;
+    mr_view = &pbr.metallic_roughness_texture;
   } else if (m.has_pbr_specular_glossiness) {
     const cgltf_pbr_specular_glossiness& sg = m.pbr_specular_glossiness;
     base = vec3(sg.diffuse_factor);
@@ -260,15 +262,20 @@ BSDF* Loader::make_bsdf(const cgltf_material& m) {
     float ior = m.has_ior ? m.ior.ior : 1.5f;
     n_glass++;
     bsdf = new GlassBSDF(base, Vector3D(1, 1, 1), roughness, ior);
-  } else if (metallic >= 0.5f && roughness <= kMirrorRoughness && base_tex.tex < 0) {
-    n_mirror++;
-    bsdf = new MirrorBSDF(base);
   } else {
-    n_diffuse++;
-    bsdf = new DiffuseBSDF(base);
+    n_pbr++;
+    PBRBSDF* pbr = new PBRBSDF(base, metallic, roughness);
+    if (mr_view) {
+      pbr->metallic_roughness_tex = texture_ref(*mr_view);
+      if (pbr->metallic_roughness_tex.tex >= 0) n_mr_textured++;
+    }
+    bsdf = pbr;
   }
 
   bsdf->base_color_tex = base_tex;
+  bsdf->normal_tex = texture_ref(m.normal_texture);
+  bsdf->gpu_normal_scale = m.normal_texture.scale;
+  if (bsdf->normal_tex.tex >= 0) n_normal_mapped++;
   if (m.alpha_mode != cgltf_alpha_mode_opaque) {
     float factor = m.has_pbr_metallic_roughness ? m.pbr_metallic_roughness.base_color_factor[3] : 1.f;
     if (base_tex.tex >= 0 || factor < 1.f) {  // otherwise alpha is 1 everywhere
@@ -698,9 +705,10 @@ void Loader::finish() {
   GLTF_LOG(" |- " << n_mesh_nodes << " mesh nodes (" << n_instanced_nodes
            << " instanced), " << n_scene_tris << " triangles in scene ("
            << n_unique_tris << " unique), " << n_vertices << " vertices");
-  GLTF_LOG(" |- materials: " << n_diffuse << " diffuse, " << n_mirror
-           << " mirror, " << n_glass << " glass, " << n_emissive << " emissive; "
-           << n_textured << " with a base color texture, " << n_textured_emission
+  GLTF_LOG(" |- materials: " << n_pbr << " PBR (GGX), " << n_glass << " glass, "
+           << n_emissive << " emissive; " << n_textured << " with a base color texture, "
+           << n_mr_textured << " metallic-roughness textured, " << n_normal_mapped
+           << " normal mapped, " << n_textured_emission
            << " emissive on a reflective surface, " << n_alpha << " with alpha");
   GLTF_LOG(" |- textures: " << textures->textures.size() << " textures, "
            << textures->images.size() << " of " << data->images_count

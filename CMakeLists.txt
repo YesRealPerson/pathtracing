@@ -251,7 +251,7 @@ set_target_properties(optix_ir PROPERTIES
   CUDA_OPTIX_COMPILATION ON
   CUDA_ARCHITECTURES 75-virtual)
 target_include_directories(optix_ir PRIVATE src ${CGL_INCLUDE_DIRS} ${OPTIX_INCLUDE_DIR})
-target_compile_options(optix_ir PRIVATE --expt-relaxed-constexpr
+target_compile_options(optix_ir PRIVATE --expt-relaxed-constexpr --use_fast_math
   $<$<BOOL:${MSVC}>:-Xcompiler=/wd4838,/wd4305,/wd4244,/wd4267>)
 
 # Embed the .optixir bytes as a C++ array (optix_ir_data / optix_ir_size),

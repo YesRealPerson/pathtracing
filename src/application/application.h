@@ -205,6 +205,8 @@ private:
 
   // Resets the camera to the canonical initial view position.
   void reset_camera();
+  /** Zoom: vertical FOV + delta degrees (9 / 0 keys in Render and live mode). */
+  void change_fov(double delta_degrees);
 
   // Rendering functions.
   void update_gl_camera();

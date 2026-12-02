@@ -11,7 +11,8 @@ Below is a Claude summary of the primary changes.
    alpha cut-outs and physical light units.
 
 On top of those: an AI denoiser, GPU tone mapping, an interactive fly-through
-mode ("live mode"), and a constant sky.
+mode ("live mode") with 2x upscaling, a constant sky, glTF PBR materials with
+normal maps, mirror and glass on the GPU, and many-light sampling.
 
 For usage, see [HOTKEYS.md](HOTKEYS.md) (all keys and command line options).
 For glTF loader internals, see [src/scene/gltf/README.md](src/scene/gltf/README.md).
@@ -31,6 +32,9 @@ For glTF loader internals, see [src/scene/gltf/README.md](src/scene/gltf/README.
 | `ed9524d` | merge | OptiX branch merged into `glb-solution` (kept the OptiX version of adaptive + RR) |
 | `26a5ff1` | Claude | Temporal denoiser for live mode; HOTKEYS.md options |
 | `de62172` | Claude | Live-mode firefly clamp, fixed random sequence, constant sky `-K` |
+| `dc87a27` "lol" | YesRealPerson | This file |
+| `17dc953` "upscaling" | CONnor9029 / Claude | Live-mode 2x upscaling through the OptiX denoiser (`-U`, section 13) |
+| "PBR materials, normal maps, many-light sampling" | YesRealPerson / Claude | Mirror and glass on the GPU; GGX metallic-roughness BSDF and normal maps; normal / roughness / metallic in the bake script; scale-aware ray offsets; one-light-per-hit sampling (RIS); throughput Russian roulette; sRGB table; fast math; FOV keys; GPU `_rate.png` (sections 9 to 14) |
 
 `8ce8795` and `584c481` are the same change: the first is written against the
 old CUDA kernel, the second against OptiX. Only the OptiX version is still in
@@ -74,7 +78,7 @@ GPU's RT cores.
 
 The behaviour is the same as `8ce8795`, in new places:
 
-- **Russian roulette** is in `trace_pixel` ([gpu_pathtrace.cuh](src/pathtracer/gpu_pathtrace.cuh)). From the third bounce on, a path stops with probability 0.35; if it continues, its throughput is divided by 0.65.
+- **Russian roulette** is in `trace_pixel` ([gpu_pathtrace.cuh](src/pathtracer/gpu_pathtrace.cuh)). From the third bounce on, a path continues with probability equal to its throughput's largest channel, at most 0.95, and is divided by that probability. (Originally a fixed 0.35 stop chance; changed in section 12.)
 - **Adaptive sampling** is in `__raygen__render`. It tracks the running sums (s1, s2, n) of each pixel's illuminance in `GPURenderBuffers::s12`. Every `samples_per_batch` samples it checks the 95% confidence interval and sets `converge[pixel]` once that's within `maxTolerance × mean`. Converged pixels return immediately.
 - **New:** a pixel whose samples are all black so far no longer passes the test as `0 ≤ 0`. Instead it uses the "rule of three": stop once `n × tolerance ≥ 3`. Truly black pixels still stop early, but unlucky ones (thin geometry) keep sampling.
 - Every consumer of the accumulator divides each pixel by **its own** sample count (`s12.z`): readback, tone mapping and the denoiser.
@@ -92,7 +96,7 @@ The full write-up is in [src/scene/gltf/README.md](src/scene/gltf/README.md). Th
   - Base color and emissive textures, with `KHR_texture_transform`, decoded in parallel. Only images that are actually used get decoded.
   - On the GPU they're one flat array of RGBA8 texels plus a per-texture table. Sampling is bilinear, with sRGB decoded through a table and repeat / clamp / mirror wrapping. There are no mipmaps.
   - Defined in [src/scene/texture.h](src/scene/texture.h).
-- **Materials:** glTF materials map to diffuse, emission, mirror or glass. **Only diffuse and emission work on the GPU; mirror and glass render black.** A material that emits and also has textures (screens, signs) is a diffuse surface that also emits, and its emission counts when a bounce ray hits it (`emit_indirect`). COLLADA emitters don't do that, because the CS184 scenes already put an area light on top of their emissive quads.
+- **Materials:** glTF materials map to PBR (GGX metallic-roughness, section 10), glass or emission. All of them render on the GPU. A material that emits and also has textures (screens, signs) is a diffuse surface that also emits, and its emission counts when a bounce ray hits it (`emit_indirect`). COLLADA emitters don't do that, because the CS184 scenes already put an area light on top of their emissive quads.
 - **Alpha:** `alphaMode` MASK (cutoff) and BLEND (stochastic: skipped with probability 1 − alpha) are tested during traversal, so decals are see-through for camera, bounce and shadow rays alike. The random number is a hash of the ray and the triangle, so the closest-hit and shadow queries for one ray agree.
 - **Camera:** the file's first perspective camera is used, and its field of view is kept at any `-r` or window size.
 - **⚠ Out of date:** the glTF README's "Memory optimization" section (16-byte indexed triangles, our BVH builder) describes the code from before OptiX. The current `GPUPrimitive` stores each triangle's three positions, normals and UVs inline, and OptiX builds the BVH.
@@ -145,22 +149,83 @@ Press `F` in Render mode. The keys are in [HOTKEYS.md](HOTKEYS.md).
 | `-K <r> <g> <b>` | constant sky radiance |
 | `-x <stops>`, `-T`, `-W <white>` | exposure, filmic, highlight compression |
 | scene path | `.glb` / `.gltf` accepted |
+| `-U` | live-mode 2x upscaling (needs `-D`) |
 
 `-a <batch> <tol>` (adaptive sampling) predates `8ce8795`, but it matters more now. A full list is in [HOTKEYS.md](HOTKEYS.md#command-line-options).
 
 ## 9. Bug fixes along the way (affect all scenes)
 
+- **Shadow acne far from the origin (Dominion's striped monolith):** bounce and shadow rays used to start a fixed 1e-4 off the surface. About 3000 units from the origin, adjacent floats are 2.4e-4 apart, so that offset could round back onto the surface. The ray then hit its own triangle, giving black and white stripes and chevrons on large flat faces. Rays now start a few float steps out along the geometric normal (`offset_ray`, from *Ray Tracing Gems* ch. 6), so the gap grows with the coordinates. The baked textures were never at fault.
 - **Double-sided surfaces:** shading and geometric normals are flipped toward the incoming ray. Bounce and shadow rays start along the geometric normal, and directions below the real surface are rejected. This fixed missing light on back faces and light leaking through thin walls.
 - **NaN / black pixels:** `curand_uniform` can return exactly 1.0, which gives a cosine sample with pdf 0. Those paths now stop.
 - **Adaptive sampling stuck at black:** fixed with the rule of three (section 2).
 - **Hotkeys:** a crash on an empty BVH selection stack and the progress display timer were fixed.
 - According to the glTF README, COLLADA output is unchanged: `CBbunny.dae` matches the old render to within 0.05/255 on average.
 
+## 10. glTF PBR materials and normal maps
+
+- **BSDF:** `PBRBSDF` ([bsdf.h](src/pathtracer/bsdf.h)), type `PBR` on the GPU. It's the glTF metallic-roughness model:
+  - GGX specular, alpha = roughness², with height-correlated Smith shadowing and Schlick Fresnel. F0 is 0.04 for dielectrics and the base color for metals.
+  - A Lambertian base weighted by (1 − F) × (1 − metallic).
+  - Sampling picks the GGX lobe (visible normals, Heitz 2018) or a cosine sample, and uses the combined pdf of both.
+  - Light sampling evaluates the BSDF per light direction (`bsdf_f(shade, wo, wi)`), so highlights from lights are correct.
+- **Textures:** base color × `baseColorFactor`; the metallic-roughness texture (G = roughness, B = metallic) × the factors. Linear textures (normal, metallic-roughness) skip the sRGB decode.
+- **Normal maps** (`normalTexture` and `scale`): the tangent frame comes from each triangle's position and UV derivatives (`dpdu`, `dpdv` from `__closesthit__radiance`). The bitangent is flipped because glTF's v axis points down. The map is applied on the surface's original side, then flipped toward the ray. A perturbed normal facing away from the viewer is bent back.
+- **Mirror and glass** now render on the GPU (`bsdf_sample_delta`). A mirror reflects with its color. Glass picks reflection or refraction by exact dielectric Fresnel, handles total internal reflection, and scales by eta² on refraction. Delta bounces skip light sampling, so an emitter seen through or in them counts directly (`after_delta`). The loader no longer turns smooth metals into mirrors; they're PBR with low roughness.
+- **COLLADA:** `MicrofacetBSDF` (CS184's conductor) now maps to a fully metallic PBR material with F0 computed from eta and k, instead of rendering black on the GPU.
+- **Bake script** (`tools/blender_bake_for_gltf.py`): also bakes, per material group:
+  - a **tangent-space normal map** (skipped when flat);
+  - **roughness** and **metallic** at half size, packed into one glTF metallic-roughness image, or stored as constant factors when uniform;
+  - metal base colors through an emission bake, because Cycles' diffuse color pass is black for metals.
+  - Ambient Occlusion nodes are baked as unoccluded.
+  - `glb/large/VoG_pbr_q.glb` is VoG baked this way at `--scale 0.25`.
+- More detail is in [src/scene/gltf/README.md](src/scene/gltf/README.md).
+
+## 11. Many lights: one shadow ray per hit
+
+**Before:** `bounce()` traced a shadow ray to **every** light at every hit. Dominion has 281 lights (26 point, 152 spot, 103 area), so each bounce cost 281+ shadow rays.
+
+**Now:** each hit traces one shadow ray, chosen in two steps:
+1. **Pick table** (`build_light_pick_table`, [gpu_scene.cu](src/pathtracer/gpu_scene.cu)). Each light's selection probability is half its share of emitted power and half uniform. No single light's weight may exceed 4× the mean. Without that cap, one Dominion point light took 63% of the picks. Sun and sky lights get the mean weight. Stored as `pick_pmf` / `pick_cdf` in `GPULight`, searched with a binary search.
+2. **Resampled importance sampling** (RIS, Talbot et al. 2005, in `bounce()`). Draw 32 candidate lights from the table, each with a point on it. Weigh each candidate by its unshadowed contribution at this hit (falloff, spot cone, BSDF, cosine) divided by its pdf. Keep one in proportion to that weight, and trace only its shadow ray. Candidates cost no ray traversal.
+
+Power alone can't know which lights actually reach a point. Picking one light by power alone, without RIS, was about 38× faster but full of speckle, because nearby area lights were picked about 0.1% of the time. RIS fixes that.
+
+`-l` (samples per area light) now means how many shadow rays to trace per hit.
+
+**Result**, Dominion default camera, 960×540, 256 spp:
+
+| | Time | Mean (linear) |
+|---|---|---|
+| All lights (old) | 18.0 s | 0.4611 |
+| RIS, 32 candidates | 1.25 s | 0.4609 |
+
+Same brightness, similar noise at equal samples, 14× faster. Single-light scenes (Cornell box) are unchanged.
+
+## 12. Smaller speedups
+
+- **Russian roulette based on throughput** (section 2). Bright paths keep going, nearly black ones stop.
+- **sRGB decode by table:** a 256-entry `__constant__` table, filled in at compile time, replaces 12 `powf` calls per bilinear color lookup.
+- **`--use_fast_math`** on the `optix_ir` target in [CMakeLists.txt](CMakeLists.txt): faster `powf`, `expf`, `sqrtf` and division in all shading code.
+
+## 13. Live-mode 2x upscaling (`-U` / `U`)
+
+In live mode the path tracer can trace at half the window size in each direction (a quarter of the rays). OptiX's `TEMPORAL_UPSCALE2X` denoiser then denoises the image and scales it back up, much like DLSS Super Resolution with Ray Reconstruction. Real DLSS isn't possible here: NGX only offers it through D3D and Vulkan, not CUDA.
+
+- Needs the denoiser (`-D` or `G`), since the denoiser does the upscaling. Live mode only.
+- Measured on an RTX 5090 at 1280×720: Sponza went from about 44 fps to about 101 fps.
+- Details (OptiX buffer sizing rules, the two temporal denoisers, display cropping): [NOTES_OPTIX_UPSCALING.md](NOTES_OPTIX_UPSCALING.md).
+
+## 14. Small additions
+
+- **Zoom:** `9` / `0` narrow or widen the vertical field of view by 5° (`Camera::set_v_fov`), in Render and live mode. A glTF file's FOV is updated to match, so resizing doesn't undo it.
+- **Sample-count image on the GPU:** saving a render also writes `<name>_rate.png`, the per-pixel sample counts from adaptive sampling. GPU renders didn't fill it in before; `render_sample_counts` now copies the counts from `s12.z`.
+
 ---
 
 ## Gotchas and known limitations
 
-- **The GPU is diffuse and emission only.** Mirror and glass materials render black on the GPU, and the CPU-only options (`-t`, `-H`) don't affect GPU renders.
+- **The CPU path lags behind:** `PBRBSDF`'s CPU `f` / `sample_f` only cover the diffuse part, and normal maps are GPU only. The CPU-only options (`-t`, `-H`) don't affect GPU renders.
 - **`tools/` is in `.gitignore`.** The Blender scripts the glTF README refers to (`blender_bake_for_gltf.py`, `make_test_gltf.py`, `blender_glb_*.py`) exist only on the machine that wrote them. Commit them if other people need them.
 - **Large assets are gitignored:**
   - `glb/large/` (Sponza, `marathon_menu.glb`, baked Dominion) and `blend/` aren't in the repo.
@@ -169,5 +234,6 @@ Press `F` in Render mode. The keys are in [HOTKEYS.md](HOTKEYS.md).
 - **Baking huge `.blend` files:** use `--scale 0.25` or lower. At full scale Dominion (169 atlases, most of them 8192²) ran out of RAM, and the result wouldn't have fit in GPU memory anyway.
 - **Instancing is flattened:** each instance gets its own copy of its triangles on the GPU.
 - **Emissive triangles aren't light-sampled.** They're only found by bounce rays, so small emitters are noisy.
-- **Russian roulette** uses a fixed 0.35 termination chance, not one based on the path's throughput.
+- **Adaptive sampling's rule of three can stop a lit pixel at black** if its first ~64 samples all miss. With one light sample per hit this happens more often: about 0.05% of Dominion's pixels. Raising the zero-sample threshold or tightening `-a` would fix it.
+- **Light picking ignores distance:** RIS sorts out each hit's 32 candidates, but a light that is never among them is never sampled. Scenes with thousands of lights would want a light tree.
 - The temporal denoiser, clamp and fixed sequence compile and are wired in, but haven't been tuned on real scenes yet.

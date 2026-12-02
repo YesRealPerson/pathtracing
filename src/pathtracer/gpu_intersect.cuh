@@ -23,6 +23,13 @@ namespace CGL
     float u, v;  // interpolated texture coordinates (0 if the mesh has none)
     int prim_id; // index into scene.primitives (-1 = miss)
     int bsdf_id; // copied from the primitive
+    bool front;  // ray hit the outside (n pointed against it before flipping):
+                 // entering the object. Glass uses it to pick the IOR ratio.
+    bool flipped; // n was negated to face the ray (normal maps undo this)
+    // Triangle position derivatives with respect to the texture coordinates
+    // (0 for spheres and meshes without usable UVs). Normal maps build their
+    // tangent frame from these.
+    Vector3D dpdu, dpdv;
   };
 
   __device__ inline GPURay make_gpu_ray(Vector3D o, Vector3D d,

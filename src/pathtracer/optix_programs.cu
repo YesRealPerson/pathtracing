@@ -78,6 +78,7 @@ namespace CGL
       const GPUPrimitive &p = lp().scene.primitives[prim_id];
       hit.t = __uint_as_float(p1);
       hit.u = hit.v = 0.f;
+      hit.dpdu = hit.dpdv = Vector3D(0.f);
       if (p.type == GPU_PRIM_SPHERE)
       {
         // Sphere normal: from the center (p.a) out through the hit point,
@@ -104,12 +105,28 @@ namespace CGL
 
         hit.u = alpha * p.ta.u + b1 * p.tb.u + b2 * p.tc.u;
         hit.v = alpha * p.ta.v + b1 * p.tb.v + b2 * p.tc.v;
+
+        // dP/du, dP/dv for normal maps (per triangle, from its UVs)
+        const Vector3D e1 = p.b - p.a, e2 = p.c - p.a;
+        const float du1 = p.tb.u - p.ta.u, dv1 = p.tb.v - p.ta.v;
+        const float du2 = p.tc.u - p.ta.u, dv2 = p.tc.v - p.ta.v;
+        const float det = du1 * dv2 - du2 * dv1;
+        if (fabsf(det) > 1e-12f)
+        {
+          const float inv = 1.f / det;
+          hit.dpdu = (e1 * dv2 - e2 * dv1) * inv;
+          hit.dpdv = (e2 * du1 - e1 * du2) * inv;
+        }
       }
+      // Entering or leaving: judged by the shading normal, which points out of
+      // closed meshes (vertex normals) and out of spheres, before any flip
+      hit.front = dot(hit.n, r.d) < 0.f;
       // Flip both normals to face the incoming ray, so double-sided surfaces
       // (all glTF exports from Blender) shade correctly from either side.
       if (dot(hit.ng, r.d) > 0.f)
         hit.ng = -hit.ng;
-      if (dot(hit.n, hit.ng) < 0.f)
+      hit.flipped = dot(hit.n, hit.ng) < 0.f;
+      if (hit.flipped)
         hit.n = -hit.n;
       hit.prim_id = prim_id;
       hit.bsdf_id = p.bsdf_id;
@@ -156,7 +173,7 @@ extern "C" __global__ void __raygen__render()
   Vector3D L_out = trace_pixel(lp().scene, OptixTracer{}, lp().cam,
                                x, y, lp().w, lp().h, &rng, &albedo, &normal, &pos);
   // Firefly clamp (live mode): rare, very bright samples (a lucky bounce
-  // into a light, Russian roulette's 1/0.65 boosts) would otherwise sit in
+  // into a light, Russian roulette's 1/p boosts) would otherwise sit in
   // the average for many frames and get smeared into blobs by the denoiser
   if (lp().scene.clamp_max > 0.f)
   {
@@ -170,10 +187,19 @@ extern "C" __global__ void __raygen__render()
   lp().normal_accum[id] += normal;
   lp().first_pos[id] = pos; // latest sample only (motion vectors)
 
-  // Adaptive sampling: track (s1, s2, # samples) of the illuminance and stop
-  // the pixel once the 95% confidence interval is within maxTolerance.
+  // Adaptive sampling: track (s1, s2, # samples) and stop the pixel once the
+  // 95% confidence interval is within maxTolerance.
+  //
+  // The statistics use the sample's brightness *as displayed*: exposure, then
+  // a soft tone curve x / (1 + x). On raw radiance, rare very bright samples
+  // (a bounce that finds an emitter, Russian roulette's 1/p boosts) are
+  // 100-1000x the mean and make the variance so large that pixels almost
+  // never pass (Rapture: none at 1024 spp). Tone-mapped, a firefly counts as
+  // ~1, so the test tracks noise you can actually see. Only the statistics
+  // change; the accumulated color and sample counts are untouched.
   Vector3D sigma = lp().s12[id]; // (s1, s2, # of itrs)
-  float lum = L_out.illum();
+  float shown = fmaxf(L_out.illum(), 0.f) * lp().scene.adapt_exposure;
+  float lum = shown / (1.f + shown);
   sigma += Vector3D(lum, lum * lum, 1);
   float n = sigma.z;
   if (((int)n) % lp().scene.samples_per_batch == 0 && n > 1)
@@ -190,7 +216,9 @@ extern "C" __global__ void __raygen__render()
     // black. Use the "rule of three" instead: after n zero samples the 95%
     // upper bound on the chance of a nonzero sample is 3/n, so stop once
     // that is within the tolerance. Truly black pixels still stop early.
-    bool done = mu > 0.f ? I <= lp().scene.maxTolerance * mu
+    // Relative error, but never asking for less than tol * 0.05 absolute:
+    // 5% of a near-black pixel is far below what the display can show.
+    bool done = mu > 0.f ? I <= lp().scene.maxTolerance * fmaxf(mu, 0.05f)
                          : n * lp().scene.maxTolerance >= 3.f;
     if (done)
     {

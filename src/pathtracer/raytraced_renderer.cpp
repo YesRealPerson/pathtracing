@@ -343,6 +343,7 @@ void RaytracedRenderer::sync_gpu_settings() {
   gpu_scene->ns_area_light = pt->ns_area_light;
   gpu_scene->samples_per_batch = pt->samplesPerBatch;
   gpu_scene->maxTolerance = (float)pt->maxTolerance;
+  gpu_scene->adapt_exposure = pt->exposure; // convergence judged as displayed
   {
     const char* dbg = getenv("PT_DEBUG_ALBEDO"); // texture debug view
     gpu_scene->debug_albedo = (dbg && dbg[0] == '1') ? 1 : 0;
@@ -414,6 +415,9 @@ void RaytracedRenderer::stop_live() {
     optix_denoise(optix, gpu_buffers, pt->sampleBuffer.data.data());
   else
     render_readback(gpu_buffers, pt->sampleBuffer.data.data());
+  // Per-pixel sample counts for the _rate.png image (adaptive sampling)
+  if (pt->sampleCountBuffer.size() == (size_t)gpu_buffers.w * gpu_buffers.h)
+    render_sample_counts(gpu_buffers, pt->sampleCountBuffer.data());
   state = DONE;
   fprintf(stdout, "\n[PathTracer] Left live mode (%d spp in the last image)\n", live_spp);
   fflush(stdout);
@@ -603,6 +607,9 @@ void RaytracedRenderer::raytrace_gpu() {
     optix_denoise(optix, gpu_buffers, pt->sampleBuffer.data.data());
   else
     render_readback(gpu_buffers, pt->sampleBuffer.data.data());
+  // Per-pixel sample counts for the _rate.png image (adaptive sampling)
+  if (pt->sampleCountBuffer.size() == (size_t)gpu_buffers.w * gpu_buffers.h)
+    render_sample_counts(gpu_buffers, pt->sampleCountBuffer.data());
 
   {
     // critical section for state change

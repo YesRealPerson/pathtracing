@@ -58,6 +58,11 @@ void render_free(GPURenderBuffers &buf);
 // number of samples it actually took (adaptive sampling stops pixels early).
 void render_readback(const GPURenderBuffers &buf, Vector3D *host_out);
 
+// Copies each pixel's sample count (w*h entries; fewer than -s where adaptive
+// sampling stopped the pixel early), e.g. into PathTracer::sampleCountBuffer
+// for the _rate.png image.
+void render_sample_counts(const GPURenderBuffers &buf, int *host_out);
+
 // Tone maps the image on the GPU (exactly what HDRImageBuffer::toColor does on
 // the CPU) and copies only the final 8-bit RGBA pixels (w*h entries) to
 // host_out, e.g. ImageBuffer::data. The source is `linear` if given (a w*h

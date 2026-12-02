@@ -137,6 +137,9 @@ class BSDF {
   int gpu_alpha_mode = GPU_ALPHA_OPAQUE;
   float gpu_alpha_cutoff = 0.5f;
   float gpu_alpha_factor = 1.f;
+  // Tangent-space normal map (glTF normalTexture) and its scale. GPU only.
+  GPUTexRef normal_tex = gpu_no_texture();
+  float gpu_normal_scale = 1.f;
 
 }; // class BSDF
 
@@ -209,6 +212,7 @@ public:
   bool is_delta() const { return false; }
 
   void render_debugger_node();
+  void createGPU(GPUBSDF_t* bsdf) const;
 
 private:
   Vector3D eta, k;
@@ -216,6 +220,35 @@ private:
   UniformGridSampler2D sampler;
   CosineWeightedHemisphereSampler3D cosineHemisphereSampler;
 }; // class MicrofacetBSDF
+
+/**
+ * glTF metallic-roughness material: GGX microfacet specular over a Lambertian
+ * base, mixed by metallic. Rendered on the GPU (PBR in gpu_pathtrace.cuh);
+ * the CPU f / sample_f only cover the diffuse part.
+ */
+class PBRBSDF : public BSDF {
+ public:
+
+  PBRBSDF(const Vector3D base_color, double metallic, double roughness)
+    : base_color(base_color), metallic(metallic), roughness(roughness) { }
+
+  Vector3D f(const Vector3D wo, const Vector3D wi);
+  Vector3D sample_f(const Vector3D wo, Vector3D* wi, double* pdf);
+  Vector3D get_emission() const { return Vector3D(); }
+  bool is_delta() const { return false; }
+
+  void render_debugger_node();
+  void createGPU(GPUBSDF_t* bsdf) const;
+
+  // glTF metallicRoughnessTexture: G = roughness, B = metallic (multiplied
+  // by the factors above)
+  GPUTexRef metallic_roughness_tex = gpu_no_texture();
+
+ private:
+  Vector3D base_color;
+  double metallic, roughness;
+  CosineWeightedHemisphereSampler3D sampler;
+}; // class PBRBSDF
 
 /**
  * Mirror BSDF
@@ -231,6 +264,7 @@ class MirrorBSDF : public BSDF {
   bool is_delta() const { return true; }
 
   void render_debugger_node();
+  void createGPU(GPUBSDF_t* bsdf) const;
 
 private:
 
@@ -280,6 +314,7 @@ class GlassBSDF : public BSDF {
   bool is_delta() const { return true; }
 
   void render_debugger_node();
+  void createGPU(GPUBSDF_t* bsdf) const;
 
  private:
 

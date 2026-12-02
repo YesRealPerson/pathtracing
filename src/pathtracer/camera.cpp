@@ -89,6 +89,17 @@ void Camera::set_screen_size(const size_t screenW, const size_t screenH) {
 }
 
 /**
+ * Zoom: new vertical FOV in degrees (clamped to 5..150). The horizontal FOV
+ * follows the current aspect ratio, and screenDist (the zoom used by
+ * set_screen_size and move_by) is recomputed to match.
+ */
+void Camera::set_v_fov(double degrees_v) {
+  vFov = clamp(degrees_v, 5.0, 150.0);
+  hFov = 2 * degrees(atan(tan(radians(vFov) / 2) * ar));
+  screenDist = ((double) screenH) / (2.0 * tan(radians(vFov) / 2));
+}
+
+/**
  * This function translates the camera position
  */
 void Camera::move_by(const double dx, const double dy, const double d) {

@@ -3,7 +3,8 @@
 *(Claude-written, like the "CLAUDE README STUFF" section of the main README.)*
 
 The path tracer loads glTF 2.0 scenes as well as COLLADA. It supports textures
-(base color and emission, with `KHR_texture_transform`), point, spot and sun
+(base color, emission, metallic-roughness and normal maps, with
+`KHR_texture_transform`), a GGX microfacet BSDF,, point, spot and sun
 lights in physical units, and the file's camera. Geometry is stored compactly
 on the GPU: 16 bytes per triangle plus shared vertices.
 
@@ -39,7 +40,7 @@ The loader prints what it found and warns about anything it skipped:
 
 ```
 [glTF Loader]  |- 663 mesh nodes (599 instanced), 801370 triangles in scene (146280 unique), 107095 vertices
-[glTF Loader]  |- materials: 28 diffuse, 0 mirror, 0 glass, 1 emissive; 26 with a base color texture, 3 emissive on a reflective surface
+[glTF Loader]  |- materials: 28 PBR (GGX), 0 glass, 1 emissive; 26 with a base color texture, 0 metallic-roughness textured, 0 normal mapped, 3 emissive on a reflective surface
 [glTF Loader]  |- textures: 29 textures, 7 of 11 images decoded (258 MB RGBA8) in 383 ms
 [glTF Loader]  |- 13 lights (2 spot), camera: Camera.001
 [GPUScene] Uploaded 801370 primitives (12.2 MB), 752648 vertices (23.0 MB), BVH (20.1 MB), 29 textures (258.0 MB) in 235 ms; total 313.3 MB
@@ -242,8 +243,17 @@ is only 23 MB.
   from the glTF sampler. There are no mipmaps: many samples per pixel already
   average the texture over each pixel.
 - **Slots:** base color multiplies the reflectance, and emissive multiplies the
-  emission. Metallic/roughness, normal, occlusion and clearcoat textures are
-  not used (the GPU only has diffuse).
+  emission (both sRGB). The metallic-roughness texture (G = roughness,
+  B = metallic) multiplies the factors, and the normal texture perturbs the
+  shading normal (both read as linear). Occlusion and clearcoat textures are
+  not used: the path tracer finds occlusion itself.
+- **Normal maps:** tangent space, glTF / OpenGL convention (+Y up in the
+  image), with `normalTexture.scale`. Tangents are not read from the file:
+  each hit builds them from its triangle's UVs (dP/du, orthogonalized against
+  the smooth normal; the bitangent's sign follows the UVs, so mirrored UVs
+  work). That's a per-face tangent, so it can differ slightly from Blender's
+  per-vertex MikkTSpace tangents on curved low-poly surfaces. A perturbed normal
+  facing away from the viewer is bent back to just above the horizon.
 
 ### Materials
 
@@ -252,11 +262,21 @@ The first matching rule wins:
 | glTF material | BSDF |
 |---|---|
 | emission > 0 with no base-color or emissive texture | `EmissionBSDF` |
-| `KHR_materials_transmission` > 0.5 | `GlassBSDF` (renders black on the GPU) |
-| metallic ≥ 0.5, roughness ≤ 0.1, untextured | `MirrorBSDF` (renders black on the GPU) |
-| everything else | `DiffuseBSDF(baseColor)` × base color texture |
+| `KHR_materials_transmission` > 0.5 | `GlassBSDF` (smooth, `KHR_materials_ior`) |
+| everything else | `PBRBSDF(baseColor, metallic, roughness)` |
 
-A material that emits *and* has textures (screens, signs) becomes a diffuse
+`PBRBSDF` is glTF's own BRDF (spec appendix B) on the GPU (`PBR` in
+`gpu_pathtrace.cuh`): GGX distribution, height-correlated Smith masking,
+Schlick Fresnel (F0 = 0.04 for dielectrics, the base color for metals), and
+a Lambert lobe weighted by 1 - F, mixed by metallic. Sampling picks the
+specular lobe (Heitz 2018 visible-normal sampling) or the cosine lobe by
+their rough energy share, and uses the combined pdf. Light sampling evaluates
+the full BRDF per light direction. GGX alpha = roughness², clamped to 1e-3,
+so roughness 0 is effectively a mirror. COLLADA `MicrofacetBSDF` conductors
+use the same code, with metallic = 1 and the base color set to the
+conductor's normal-incidence reflectance from eta and k.
+
+A material that emits *and* has textures (screens, signs) becomes a PBR
 surface that also emits: `gpu_emission`, multiplied by the emissive texture.
 Emission from glTF materials also counts when a bounce ray hits it, so
 emissive surfaces light the scene. This is the per-material flag
@@ -370,8 +390,9 @@ on this machine.
 
 ## Not supported (yet)
 
-- metallic/roughness, normal, occlusion, clearcoat, specular textures and
-  glossy materials (the GPU is diffuse-only; mirror and glass render black)
+- occlusion, clearcoat, sheen, `KHR_materials_specular` and anisotropy;
+  rough (frosted) glass; the file's `TANGENT` attribute (tangents come from
+  the UVs instead)
 - partial transparency as a blend: `BLEND` is a stochastic cut-out (like
   Cycles' dithered mode), so it's right on average but there's no refraction
   or tinting. Vertex colors (`COLOR_0`: the loader warns only if
@@ -383,9 +404,8 @@ on this machine.
 
 ## Next steps
 
-1. **Glossy BSDF on the GPU** (microfacet with the glTF roughness / metallic,
-   ideally textured). This is the biggest visible gap on the hideout: the
-   floor reflections.
+1. ~~Glossy BSDF on the GPU~~ (done: `PBR`, GGX with textured metallic /
+   roughness, plus normal maps).
 2. **Light sampling for emissive triangles**, so small emitters converge.
 3. **Instancing with a two-level BVH**, so instances stop being flattened.
 4. **SAH BVH build** (currently a midpoint split).
