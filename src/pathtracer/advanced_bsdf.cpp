@@ -15,15 +15,17 @@ namespace CGL {
 // Mirror BSDF //
 
 Vector3D MirrorBSDF::f(const Vector3D wo, const Vector3D wi) {
+  // A perfect mirror is a delta distribution, so its value is represented by
+  // sample_f rather than by a finite-area evaluation.
   return Vector3D();
 }
 
 Vector3D MirrorBSDF::sample_f(const Vector3D wo, Vector3D* wi, double* pdf) {
-
-  // TODO:
-  // Implement MirrorBSDF
-  
-  return Vector3D();
+  reflect(wo, wi);
+  *pdf = 1.0;
+  double cosine = abs_cos_theta(*wi);
+  if (cosine == 0.0) return Vector3D();
+  return reflectance / cosine;
 }
 
 void MirrorBSDF::render_debugger_node()
@@ -145,12 +147,7 @@ void GlassBSDF::render_debugger_node()
 }
 
 void BSDF::reflect(const Vector3D wo, Vector3D* wi) {
-
-  // TODO:
-  // Implement reflection of wo about normal (0,0,1) and store result in wi.
-  
-
-
+  *wi = Vector3D(-wo.x, -wo.y, wo.z);
 }
 
 bool BSDF::refract(const Vector3D wo, Vector3D* wi, double ior) {

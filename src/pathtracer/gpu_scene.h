@@ -46,10 +46,11 @@ typedef struct GPUCamera {
   float nclip, fclip;
 } GPUCamera_t;
 
-// Emission & Diffuse only for now, and maybe forever
+// BSDF types supported by the GPU renderer.
 typedef enum BSDFType{
   EMISSIVE,
-  DIFFUSE
+  DIFFUSE,
+  MIRROR
 } BSDFType_t;
 
 

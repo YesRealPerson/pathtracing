@@ -120,6 +120,12 @@ void EmissionBSDF::createGPU(GPUBSDF_t* bsdf) const {
   bsdf->radiance = this->radiance;
 }
 
+void MirrorBSDF::createGPU(GPUBSDF_t* bsdf) const {
+  bsdf->type = MIRROR;
+  bsdf->reflectance = this->reflectance;
+  bsdf->radiance = Vector3D();
+}
+
 // Unsupported BSDF on GPU: fall back to black diffuse
 void BSDF::createGPU(GPUBSDF_t* bsdf) const {
   fprintf(stderr, "[GPUScene] Unsupported BSDF type on GPU; using black diffuse.\n");

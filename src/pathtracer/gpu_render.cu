@@ -121,8 +121,6 @@ namespace CGL
       return Vector3D(0.f);
     }
   }
-  // Note function signature needs to change if we add other materials
-  // For sample_f too
   __device__ inline Vector3D bsdf_f(GPUBSDF bsdf)
   {
     switch (bsdf.type)
@@ -131,12 +129,15 @@ namespace CGL
       return Vector3D(0.f);
     case DIFFUSE:
       return bsdf.reflectance / PI_F;
+    case MIRROR:
+      return Vector3D(0.f);
     default:
       return Vector3D(0.f);
     }
   }
 
-  __device__ Vector3D bsdf_sample_f(GPUBSDF bsdf, curandStatePhilox4_32_10_t *rng,
+  __device__ Vector3D bsdf_sample_f(GPUBSDF bsdf, const Vector3D &wo,
+                                    curandStatePhilox4_32_10_t *rng,
                                     Vector3D *wi, float *pdf)
   {
     Vector3D f = bsdf_f(bsdf);
@@ -146,6 +147,10 @@ namespace CGL
     case DIFFUSE:
       *wi = gpu_sample_cosine_hemisphere(rng, pdf);
       return bsdf_f(bsdf);
+    case MIRROR:
+      *wi = Vector3D(-wo.x, -wo.y, wo.z);
+      *pdf = 1.f;
+      return fabsf(wi->z) > 0.f ? bsdf.reflectance / fabsf(wi->z) : Vector3D(0.f);
     default:
       return Vector3D(0.f);
     }
@@ -233,15 +238,17 @@ namespace CGL
     Vector3D L_out = Vector3D(0.f);
     GPUIntersect hit;
     Vector3D fr = Vector3D(1.f);
+    bool last_bounce_delta = false;
 
     while (depth > 0)
     {
       if (!intersect_scene(scene, r, hit))
         break;
 
-      if (depth == scene.max_ray_depth)
-        L_out += scene.bsdfs[hit.bsdf_id].radiance;
-      if (scene.bsdfs[hit.bsdf_id].type == EMISSIVE)
+      const GPUBSDF material = scene.bsdfs[hit.bsdf_id];
+      if (depth == scene.max_ray_depth || last_bounce_delta)
+        L_out += fr * material.radiance;
+      if (material.type == EMISSIVE)
         break;
 
       // Russian Roulette
@@ -267,10 +274,11 @@ namespace CGL
       // Setup for next iter
       Vector3D wi;
       float pdf;
-      Vector3D nextf = bsdf_sample_f(scene.bsdfs[hit.bsdf_id], &rng, &wi, &pdf);
+      Vector3D nextf = bsdf_sample_f(material, w_out, &rng, &wi, &pdf);
       Vector3D wiw = o2w * wi;
       float theta = dot(hit.n, wiw);
       fr = fr *nextf *theta / pdf;
+      last_bounce_delta = material.type == MIRROR;
       r = make_gpu_ray(hit_p + EPS_F2 * wiw, wiw, 0.f, INF_F);
       depth--;
     }
