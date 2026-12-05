@@ -72,8 +72,36 @@ namespace CGL
   __device__ inline bool intersect_sphere(const GPUPrimitive &p, int prim_id,
                                           GPURay &r, GPUIntersect &hit)
   {
-    // TODO
-    return false;
+    
+    float interior = dot(r.d, r.o-p.a);
+    float nabla = interior * interior;
+    float second = (r.o-p.a).norm();
+    second *= second;
+    second -= p.b.y;
+    nabla -= second;
+    if(nabla < 0) {
+      return false;
+    }
+    float a = -interior + sqrt(nabla);
+    float b = -interior - sqrt(nabla);
+    float t0 = min(a,b);
+    float t1 = max(a,b);
+
+    hit.t = t0; // Choose lower t
+    // If lower t out of bounds
+    if (t0 < r.min_t || t0 > r.max_t)
+    {
+      hit.t = t1;
+      // Ensure upper t in bounds
+      if (t1 < r.min_t || t1 > r.max_t)
+        return false;
+    }
+    // it is the normalized vector pointing from the sphere center to the intersection point.
+    hit.n = (r.o + hit.t * r.d - p.a).unit();
+    hit.prim_id = prim_id;
+    hit.bsdf_id = p.bsdf_id;
+    r.max_t = hit.t; //  "you should update max_t accordingly" I'm dumb
+    return true;
   }
 
   __device__ inline bool intersect_primitive(const GPUSceneView &scene, int prim_id,
@@ -107,7 +135,6 @@ namespace CGL
                          fminf(fmaxf(tz_lo, tz_hi), t1));
     return t_enter <= t_exit;
   }
-
 
   __device__ inline bool intersect_scene(const GPUSceneView &scene,
                                          GPURay r, GPUIntersect &hit)
@@ -180,7 +207,6 @@ namespace CGL
 
     return false;
   }
-
 
 } // namespace CGL
 
