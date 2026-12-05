@@ -103,8 +103,8 @@ class BSDF {
   virtual void render_debugger_node() {};
 
   /**
-   * Convert to GPU equivalent. Only Diffuse and Emission are supported;
-   * everything else falls back to a black diffuse with a warning.
+  * Convert to GPU equivalent. Unsupported BSDFs fall back to a black diffuse
+  * with a warning.
    */
   virtual void createGPU(GPUBSDF_t* bsdf) const;
 
@@ -214,6 +214,7 @@ class MirrorBSDF : public BSDF {
   bool is_delta() const { return true; }
 
   void render_debugger_node();
+  void createGPU(GPUBSDF_t* bsdf) const;
 
 private:
 
@@ -237,6 +238,7 @@ class RefractionBSDF : public BSDF {
   bool is_delta() const { return true; }
 
   void render_debugger_node();
+  void createGPU(GPUBSDF_t* bsdf) const;
 
  private:
 
@@ -263,6 +265,7 @@ class GlassBSDF : public BSDF {
   bool is_delta() const { return true; }
 
   void render_debugger_node();
+  void createGPU(GPUBSDF_t* bsdf) const;
 
  private:
 
