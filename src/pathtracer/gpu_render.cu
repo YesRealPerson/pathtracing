@@ -162,11 +162,12 @@ namespace CGL
       const float eta = wo.z > 0.f ? 1.f / bsdf.ior : bsdf.ior; // entering or exiting
       const float cosThetaI = fabsf(wo.z);
       const float sin2ThetaT = eta * eta * fmaxf(0.f, 1.f - cosThetaI * cosThetaI);
-      if (sin2ThetaT >= 1.f) return Vector3D(0.f);  // Total internal reflection
+      // Total internal reflection, make it black (GLASS will have reflection, this is for sake of refraction proof with a makeup material)
+      if (sin2ThetaT >= 1.f) return Vector3D(0.f);  
 
       const float cosThetaT = sqrtf(1.f - sin2ThetaT);
       *wi = Vector3D(-eta * wo.x, -eta * wo.y, wo.z > 0.f ? -cosThetaT : cosThetaT); // continues in same tangential direction, 
-      *pdf = 1.f;
+      *pdf = 1.f; // guaranteed to go in direction
       return bsdf.transmittance * (eta * eta / fabsf(wi->z));
     }
     default:
