@@ -99,12 +99,16 @@ Vector3D RefractionBSDF::f(const Vector3D wo, const Vector3D wi) {
 }
 
 Vector3D RefractionBSDF::sample_f(const Vector3D wo, Vector3D* wi, double* pdf) {
+  *wi = Vector3D();
+  *pdf = 0.0;
+  if (!refract(wo, wi, ior)) return Vector3D();
 
-  // TODO:
-  // Implement RefractionBSDF
-  
-  
-  return Vector3D();
+  double cosine = abs_cos_theta(*wi);
+  if (cosine == 0.0) return Vector3D();
+
+  double eta = wo.z > 0.0 ? 1.0 / ior : ior;
+  *pdf = 1.0;
+  return transmittance * (eta * eta / cosine);
 }
 
 void RefractionBSDF::render_debugger_node()
@@ -151,16 +155,17 @@ void BSDF::reflect(const Vector3D wo, Vector3D* wi) {
 }
 
 bool BSDF::refract(const Vector3D wo, Vector3D* wi, double ior) {
+  *wi = Vector3D();
+  if (ior <= 0.0) return false;
 
-  // TODO:
-  // Use Snell's Law to refract wo surface and store result ray in wi.
-  // Return false if refraction does not occur due to total internal reflection
-  // and true otherwise. When dot(wo,n) is positive, then wo corresponds to a
-  // ray entering the surface through vacuum.
+  double eta = wo.z > 0.0 ? 1.0 / ior : ior;
+  double cosThetaI = fabs(wo.z);
+  double sin2ThetaT = eta * eta * sin_theta2(wo);
+  if (sin2ThetaT >= 1.0) return false;
 
-
-
-
+  double cosThetaT = sqrt(1.0 - sin2ThetaT);
+  *wi = Vector3D(-eta * wo.x, -eta * wo.y,
+                 wo.z > 0.0 ? -cosThetaT : cosThetaT);
   return true;
 
 }

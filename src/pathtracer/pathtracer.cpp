@@ -195,11 +195,12 @@ Vector3D PathTracer::at_least_one_bounce_radiance(const Ray &r,
   Vector3D wi;
   double pdf;
   Vector3D fr = isect.bsdf->sample_f(w_out, &wi, &pdf);
+  if (pdf <= 0.0) return L_out;
   Vector3D wiw = o2w * wi;
   Ray x = Ray(hit_p + EPS_F * wiw, wiw, INF_D, depth);
   Intersection temp;
   if (this->bvh->intersect(x, &temp)) {
-      double theta = dot(isect.n, wiw);
+      double theta = fabs(dot(isect.n, wiw));
       // L_out += fr*at_least_one_bounce_radiance(x, temp)*theta/pdf;
       L_out += fr * at_least_one_bounce_radiance(x, temp) * theta / pdf / 0.65;
 

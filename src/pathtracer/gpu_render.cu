@@ -131,6 +131,8 @@ namespace CGL
       return bsdf.reflectance / PI_F;
     case MIRROR:
       return Vector3D(0.f); // handled by bsdf_sample_f
+    case REFRACTION:
+      return Vector3D(0.f); // delta transmission is handled by bsdf_sample_f
     default:
       return Vector3D(0.f);
     }
@@ -151,6 +153,22 @@ namespace CGL
       *wi = Vector3D(-wo.x, -wo.y, wo.z); // flip in tangetional direction
       *pdf = 1.f; // only one direction is possible for mirror
       return fabsf(wi->z) > 0.f ? bsdf.reflectance / fabsf(wi->z) : Vector3D(0.f); // tanget to surface means zero vector
+    case REFRACTION:
+    {
+      *wi = Vector3D(0.f);
+      *pdf = 0.f;
+      if (bsdf.ior <= 0.f) return Vector3D(0.f);
+
+      const float eta = wo.z > 0.f ? 1.f / bsdf.ior : bsdf.ior; // entering or exiting
+      const float cosThetaI = fabsf(wo.z);
+      const float sin2ThetaT = eta * eta * fmaxf(0.f, 1.f - cosThetaI * cosThetaI);
+      if (sin2ThetaT >= 1.f) return Vector3D(0.f);  // Total internal reflection
+
+      const float cosThetaT = sqrtf(1.f - sin2ThetaT);
+      *wi = Vector3D(-eta * wo.x, -eta * wo.y, wo.z > 0.f ? -cosThetaT : cosThetaT); // continues in same tangential direction, 
+      *pdf = 1.f;
+      return bsdf.transmittance * (eta * eta / fabsf(wi->z));
+    }
     default:
       return Vector3D(0.f);
     }
@@ -276,9 +294,9 @@ namespace CGL
       float pdf;
       Vector3D nextf = bsdf_sample_f(material, w_out, &rng, &wi, &pdf);
       Vector3D wiw = o2w * wi;
-      float theta = dot(hit.n, wiw);
+      float theta = fabsf(dot(hit.n, wiw));
       fr = fr *nextf *theta / pdf;
-      last_bounce_delta = material.type == MIRROR;
+      last_bounce_delta = material.type == MIRROR || material.type == REFRACTION;
       r = make_gpu_ray(hit_p + EPS_F2 * wiw, wiw, 0.f, INF_F);
       depth--;
     }

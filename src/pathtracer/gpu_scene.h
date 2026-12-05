@@ -50,14 +50,16 @@ typedef struct GPUCamera {
 typedef enum BSDFType{
   EMISSIVE,
   DIFFUSE,
-  MIRROR
+  MIRROR,
+  REFRACTION
 } BSDFType_t;
 
 
 // Only takes CosineWeightedHemisphereSampler3D
 typedef struct GPUBSDF {
   BSDFType_t type;
-  Vector3D reflectance, radiance;
+  Vector3D reflectance, transmittance, radiance;
+  float ior;
 } GPUBSDF_t;
 
 typedef enum GPULightType {

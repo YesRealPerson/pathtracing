@@ -86,7 +86,9 @@ void DiffuseBSDF::render_debugger_node()
 void DiffuseBSDF::createGPU(GPUBSDF_t* bsdf) const {
   bsdf->type = DIFFUSE;
   bsdf->reflectance = this->reflectance;
+  bsdf->transmittance = Vector3D();
   bsdf->radiance = Vector3D();
+  bsdf->ior = 1.f;
 }
 
 /**
@@ -117,13 +119,25 @@ void EmissionBSDF::render_debugger_node()
 void EmissionBSDF::createGPU(GPUBSDF_t* bsdf) const {
   bsdf->type = EMISSIVE;
   bsdf->reflectance = Vector3D();
+  bsdf->transmittance = Vector3D();
   bsdf->radiance = this->radiance;
+  bsdf->ior = 1.f;
 }
 
 void MirrorBSDF::createGPU(GPUBSDF_t* bsdf) const {
   bsdf->type = MIRROR;
   bsdf->reflectance = this->reflectance;
+  bsdf->transmittance = Vector3D();
   bsdf->radiance = Vector3D();
+  bsdf->ior = 1.f;
+}
+
+void RefractionBSDF::createGPU(GPUBSDF_t* bsdf) const {
+  bsdf->type = REFRACTION;
+  bsdf->reflectance = Vector3D();
+  bsdf->transmittance = this->transmittance;
+  bsdf->radiance = Vector3D();
+  bsdf->ior = (float)this->ior;
 }
 
 // Unsupported BSDF on GPU: fall back to black diffuse
@@ -131,7 +145,9 @@ void BSDF::createGPU(GPUBSDF_t* bsdf) const {
   fprintf(stderr, "[GPUScene] Unsupported BSDF type on GPU; using black diffuse.\n");
   bsdf->type = DIFFUSE;
   bsdf->reflectance = Vector3D();
+  bsdf->transmittance = Vector3D();
   bsdf->radiance = Vector3D();
+  bsdf->ior = 1.f;
 }
 
 } // namespace CGL
