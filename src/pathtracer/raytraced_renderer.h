@@ -136,6 +136,18 @@ public:
   void set_sky(const Vector3D &s) { sky = s; }
 
   /**
+   * Homogeneous fog filling the scene's bounding box (-F, GPU only).
+   * density: optical thickness across the box diagonal (0 = off);
+   * albedo: fraction of light scattered rather than absorbed, per channel;
+   * g: Henyey-Greenstein anisotropy in (-1, 1), > 0 scatters forward.
+   */
+  void set_fog(float density, const Vector3D &albedo, float g) {
+    fog_density = density;
+    fog_albedo = albedo;
+    fog_g = g;
+  }
+
+  /**
    * Highlight compression white point (-W): brightness at this value maps to
    * white and brighter values roll off smoothly, hue kept. 0 = off.
    */
@@ -222,19 +234,39 @@ public:
     bool denoise = false;
     bool upscale = false;         ///< upscaling requested (-U / U)
     bool upscale_active = false;  ///< ...and actually running (live + denoiser)
+    float fog = 0.f;              ///< fog density in use (0 = off)
+    float fog_albedo = 0.f;       ///< fog albedo (grey)
+    float fog_g = 0.f;            ///< fog anisotropy
     double fps = 0.0;             ///< frames drawn per second
     double ms_per_spp = 0.0;      ///< live mode: tracing cost of one sample
   };
   RenderInfo render_info() const;
   /** The camera moved: the next live frame starts accumulating from zero. */
   void live_camera_moved() { live_reset = true; }
-  /** Turn the OptiX denoiser on / off (takes effect on the next frame). */
+  /**
+   * Turn the OptiX denoiser on / off (G). Live mode: from the next frame. A
+   * render in progress: from its next display update. A finished render: its
+   * image is read back from the GPU again, denoised or not, and re-shown.
+   */
   void toggle_denoise();
   /** Live mode: toggle the firefly clamp / the fixed random sequence. */
   void toggle_live_clamp();
   void toggle_live_fixed_seed();
   /** Turn live mode's 2x upscaling on / off (see set_upscale). */
   void toggle_upscale();
+  /**
+   * Turn the fog on / off (Y). Without -F, turning it on uses
+   * density 1, albedo 0.9, g 0.6.
+   */
+  void toggle_fog();
+  /**
+   * Fog density x factor (1 / 2 keys) and albedo + delta, clamped to [0, 1]
+   * (3 / 4 keys), and anisotropy g + delta, clamped to [-0.9, 0.9] (5 / 6
+   * keys). Each turns the fog on first if it's off.
+   */
+  void adjust_fog_density(float factor);
+  void adjust_fog_albedo(float delta);
+  void adjust_fog_g(float delta);
 
   void render_to_file(std::string filename, size_t x, size_t y, size_t dx, size_t dy);
 
@@ -329,9 +361,17 @@ public:
   GPURenderBuffers gpu_buffers;  ///< owned; device frame buffer + RNG states
   std::thread gpu_thread;        ///< runs raytrace_gpu(); joined by stop()
   GPUOptixState* optix = nullptr; ///< owned; created by set_gpu_scene (UNREVIEWED CLAUDE CODE)
-  bool denoise = false;           ///< -D: show / save the OptiX-denoised image
+  std::atomic<bool> denoise{false}; ///< -D / G: show / save the OptiX-denoised image
+                                   ///< (read by the GPU render thread too)
   bool upscale = false;           ///< -U: live mode renders at half size, upscaled 2x
   Vector3D sky;                   ///< -K: constant sky radiance (0 = black)
+  float fog_density = 0.f;        ///< -F: see set_fog
+  Vector3D fog_albedo = Vector3D(1.f);
+  float fog_g = 0.f;
+  bool fog_on = true;             ///< Y: fog shown (when fog_density > 0)
+  void show_finished_gpu_image(); ///< re-read a finished render (see toggle_denoise)
+  void fog_turn_on();             ///< fog_on, with a default density if none
+  void fog_changed();             ///< push fog settings to the GPU, restart live
 
   // Live mode //
   bool live_preview = false;      ///< live mode is the Edit-mode preview
