@@ -130,7 +130,7 @@ namespace CGL
     case DIFFUSE:
       return bsdf.reflectance / PI_F;
     case MIRROR:
-      return Vector3D(0.f);
+      return Vector3D(0.f); // handled by bsdf_sample_f
     default:
       return Vector3D(0.f);
     }
@@ -148,9 +148,9 @@ namespace CGL
       *wi = gpu_sample_cosine_hemisphere(rng, pdf);
       return bsdf_f(bsdf);
     case MIRROR:
-      *wi = Vector3D(-wo.x, -wo.y, wo.z);
-      *pdf = 1.f;
-      return fabsf(wi->z) > 0.f ? bsdf.reflectance / fabsf(wi->z) : Vector3D(0.f);
+      *wi = Vector3D(-wo.x, -wo.y, wo.z); // flip in tangetional direction
+      *pdf = 1.f; // only one direction is possible for mirror
+      return fabsf(wi->z) > 0.f ? bsdf.reflectance / fabsf(wi->z) : Vector3D(0.f); // tanget to surface means zero vector
     default:
       return Vector3D(0.f);
     }
