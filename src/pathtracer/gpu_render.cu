@@ -133,6 +133,8 @@ namespace CGL
       return Vector3D(0.f); // handled by bsdf_sample_f
     case REFRACTION:
       return Vector3D(0.f); // delta transmission is handled by bsdf_sample_f
+    case GLASS:
+      return Vector3D(0.f); // delta reflection/transmission is sampled below
     default:
       return Vector3D(0.f);
     }
@@ -169,6 +171,56 @@ namespace CGL
       *wi = Vector3D(-eta * wo.x, -eta * wo.y, wo.z > 0.f ? -cosThetaT : cosThetaT); // continues in same tangential direction, 
       *pdf = 1.f; // guaranteed to go in direction
       return bsdf.transmittance * (eta * eta / fabsf(wi->z));
+    }
+    case GLASS:
+    {
+      *wi = Vector3D(0.f);
+      *pdf = 0.f;
+      if (bsdf.ior <= 0.f) return Vector3D(0.f);
+
+      // eta is the incident IOR divided by the transmitted IOR.
+      const float eta = wo.z > 0.f ? 1.f / bsdf.ior : bsdf.ior;
+      const float cosThetaI = fabsf(wo.z);
+      const float sin2ThetaT = eta * eta * fmaxf(0.f, 1.f - cosThetaI * cosThetaI);
+      if (sin2ThetaT >= 1.f)
+      {
+        // Total internal reflection has no transmitted direction, just like a mirror
+        *wi = Vector3D(-wo.x, -wo.y, wo.z);
+        const float cosine = fabsf(wi->z);
+        if (cosine == 0.f) return Vector3D(0.f);
+        *pdf = 1.f;
+        return bsdf.reflectance / cosine;
+      }
+
+      const float cosThetaT = sqrtf(1.f - sin2ThetaT);
+  // Average the s- and p-polarized Fresnel reflectances.
+      const float rs = (eta * cosThetaI - cosThetaT) /
+                       (eta * cosThetaI + cosThetaT);
+      const float rp = (cosThetaI - eta * cosThetaT) /
+                       (cosThetaI + eta * cosThetaT);
+      const float fresnel = fminf(1.f, fmaxf(0.f, 0.5f * (rs * rs + rp * rp))); // how much is reflected vs transmitted
+
+      // Sample reflection with probability F, otherwise transmit with 1-F.
+
+      // reflection
+      if (fresnel >= 1.f || curand_uniform(rng) < fresnel)
+      {
+        *wi = Vector3D(-wo.x, -wo.y, wo.z);
+        const float cosine = fabsf(wi->z);
+        if (cosine == 0.f) return Vector3D(0.f);
+        *pdf = fresnel;
+        // Include the branch probability so the integrator's division by pdf cancels it.
+        return bsdf.reflectance * (fresnel / cosine);
+      }
+
+      // transmission
+      *wi = Vector3D(-eta * wo.x, -eta * wo.y,
+                     wo.z > 0.f ? -cosThetaT : cosThetaT);
+      const float cosine = fabsf(wi->z);
+      if (cosine == 0.f) return Vector3D(0.f);
+      *pdf = 1.f - fresnel;
+      // Include the transmission probability and radiance-mode eta-squared factor.
+      return bsdf.transmittance * (*pdf * eta * eta / cosine);
     }
     default:
       return Vector3D(0.f);
@@ -294,10 +346,12 @@ namespace CGL
       Vector3D wi;
       float pdf;
       Vector3D nextf = bsdf_sample_f(material, w_out, &rng, &wi, &pdf);
+      if (pdf <= 0.f) break;
       Vector3D wiw = o2w * wi;
       float theta = fabsf(dot(hit.n, wiw));
       fr = fr *nextf *theta / pdf;
-      last_bounce_delta = material.type == MIRROR || material.type == REFRACTION;
+      last_bounce_delta = material.type == MIRROR || material.type == REFRACTION ||
+              material.type == GLASS;
       r = make_gpu_ray(hit_p + EPS_F2 * wiw, wiw, 0.f, INF_F);
       depth--;
     }

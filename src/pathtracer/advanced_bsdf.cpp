@@ -1,10 +1,12 @@
 #include "bsdf.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <utility>
 
 #include "application/visual_debugger.h"
+#include "util/random_util.h"
 
 using std::max;
 using std::min;
@@ -124,24 +126,52 @@ void RefractionBSDF::render_debugger_node()
 // Glass BSDF //
 
 Vector3D GlassBSDF::f(const Vector3D wo, const Vector3D wi) {
+  // Smooth glass is a delta BSDF; its reflection/transmission is sampled below.
   return Vector3D();
 }
 
 Vector3D GlassBSDF::sample_f(const Vector3D wo, Vector3D* wi, double* pdf) {
+  // Start with an invalid sample; total internal reflection is handled below.
+  *wi = Vector3D();
+  *pdf = 0.0;
+  if (ior <= 0.0) return Vector3D();
 
-  // TODO:
-  // Compute Fresnel coefficient and either reflect or refract based on it.
+  // eta is the incident IOR divided by the transmitted IOR.
+  double eta = wo.z > 0.0 ? 1.0 / ior : ior;
+  bool canRefract = refract(wo, wi, ior);
+  double fresnel = 1.0;
 
-  // compute Fresnel coefficient and use it as the probability of reflection
-  // - Fundamentals of Computer Graphics page 305
+  if (canRefract) {
+    // Average the s- and p-polarized Fresnel reflectances.
+    double cosThetaI = fabs(wo.z);
+    double cosThetaT = fabs(wi->z);
+    double rs = (eta * cosThetaI - cosThetaT) /
+                (eta * cosThetaI + cosThetaT);
+    double rp = (cosThetaI - eta * cosThetaT) /
+                (cosThetaI + eta * cosThetaT);
+    fresnel = clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
+  }
 
+  // Choose reflection with probability F; total internal reflection always reflects.
+  if (!canRefract || fresnel >= 1.0 || random_uniform() < fresnel) {
+    reflect(wo, wi);
+    double cosine = abs_cos_theta(*wi);
+    if (cosine == 0.0) return Vector3D();
+    *pdf = canRefract ? fresnel : 1.0;
+    // Include the branch probability so the integrator's division by pdf cancels it.
+    return reflectance * (*pdf / cosine);
+  }
 
-  return Vector3D();
+  double cosine = abs_cos_theta(*wi);
+  if (cosine == 0.0) return Vector3D();
+  *pdf = 1.0 - fresnel;
+  // Transmit with probability 1-F, including the radiance-mode eta-squared factor.
+  return transmittance * (*pdf * eta * eta / cosine);
 }
 
 void GlassBSDF::render_debugger_node()
 {
-  if (ImGui::TreeNode(this, "Refraction BSDF"))
+  if (ImGui::TreeNode(this, "Glass BSDF"))
   {
     DragDouble3("Reflectance", &reflectance[0], 0.005);
     DragDouble3("Transmittance", &transmittance[0], 0.005);

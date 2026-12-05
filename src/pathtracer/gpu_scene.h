@@ -51,11 +51,12 @@ typedef enum BSDFType{
   EMISSIVE,
   DIFFUSE,
   MIRROR,
-  REFRACTION
+  REFRACTION,
+  GLASS
 } BSDFType_t;
 
 
-// Only takes CosineWeightedHemisphereSampler3D
+// Material parameters used by the GPU BSDF sampler.
 typedef struct GPUBSDF {
   BSDFType_t type;
   Vector3D reflectance, transmittance, radiance;

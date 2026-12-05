@@ -265,6 +265,7 @@ class GlassBSDF : public BSDF {
   bool is_delta() const { return true; }
 
   void render_debugger_node();
+  void createGPU(GPUBSDF_t* bsdf) const;
 
  private:
 

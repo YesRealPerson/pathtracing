@@ -140,6 +140,14 @@ void RefractionBSDF::createGPU(GPUBSDF_t* bsdf) const {
   bsdf->ior = (float)this->ior;
 }
 
+void GlassBSDF::createGPU(GPUBSDF_t* bsdf) const {
+  bsdf->type = GLASS;
+  bsdf->reflectance = this->reflectance;
+  bsdf->transmittance = this->transmittance;
+  bsdf->radiance = Vector3D();
+  bsdf->ior = (float)this->ior;
+}
+
 // Unsupported BSDF on GPU: fall back to black diffuse
 void BSDF::createGPU(GPUBSDF_t* bsdf) const {
   fprintf(stderr, "[GPUScene] Unsupported BSDF type on GPU; using black diffuse.\n");
