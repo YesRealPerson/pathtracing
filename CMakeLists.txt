@@ -58,6 +58,7 @@ set(APPLICATION_3_1_SOURCE
     src/scene/sphere.cpp
     src/scene/triangle.cpp
     src/scene/light.cpp
+    src/scene/texture_compress.cpp
     src/scene/bvh.cpp
     src/scene/bbox.cpp
 
@@ -166,6 +167,7 @@ set(APPLICATION_HEADERS
     src/scene/scene.h
     src/scene/sphere.h
     src/scene/texture.h
+    src/scene/texture_compress.h
     src/scene/triangle.h
     # MeshEdit
     src/util/halfEdgeMesh.h

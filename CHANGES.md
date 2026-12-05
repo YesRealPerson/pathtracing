@@ -22,6 +22,7 @@ Below is a summary of the primary Claude-assisted changes. Each has a detailed r
 | Display | Exposure, filmic curve, highlight compression, GPU tone mapping | [DISPLAY.md](docs/md/DISPLAY.md) |
 | Live mode and UI | Fly-through, GPU preview, info panels, stop key | [LIVE_MODE.md](docs/md/LIVE_MODE.md) |
 | Volumetric fog | Uniform fog in the scene's bounding box | [FOG.md](docs/md/FOG.md) |
+| Compressed textures | BC1 / BC3 / BC5 with mipmaps, hardware filtering; 4× less memory | [TEXTURES.md](docs/md/TEXTURES.md) |
 | Fixes and speedups | Shadow acne, double-sided surfaces, NaNs, and more | [FIXES.md](docs/md/FIXES.md) |
 
 ## OptiX replaces the CUDA BVH and intersection
@@ -104,6 +105,15 @@ pick a light with the same RIS step as surfaces and continue in a
 Henyey–Greenstein direction. Shadow rays are dimmed by the fog they cross.
 Bounding the fog lets sunlight and the sky still reach the scene.
 
+## Compressed textures
+
+Textures are block-compressed at load (BC1 for color, BC3 for color with
+alpha, BC5 for normal maps), get full mip chains, and are sampled through CUDA
+texture objects. The hardware decompresses them and filters trilinearly; ray
+cones pick the mip level. Sponza's textures drop from 4.6 GB to 1.1 GB on the
+GPU, and renders get about 18% faster. `PT_TEX_UNCOMPRESSED=1` keeps RGBA8 for
+comparison.
+
 ## Fixes and speedups
 
 - **Shadow acne far from the origin:** fixed by a ray offset that scales with
@@ -112,7 +122,7 @@ Bounding the fog lets sunlight and the sky still reach the scene.
 - **Black NaN pixels:** fixed.
 - **Adaptive sampling stuck at black:** fixed (see Sampling above).
 - **Hotkey crashes:** fixed.
-- **Speedups:** an sRGB lookup table and fast math in the shading code.
+- **Speedups:** compressed textures (above) and fast math in the shading code.
 
 ## Command line additions
 

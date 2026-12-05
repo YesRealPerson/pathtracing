@@ -57,13 +57,20 @@ typedef enum BSDFType{
   PBR
 } BSDFType_t;
 
-// One texture in the scene: a w x h block of packed RGBA8 texels
-// (sRGB-encoded, 0xAABBGGRR) inside GPUSceneView::texels.
+// One texture in the scene (UNREVIEWED CLAUDE CODE): a mipmapped CUDA array,
+// usually block-compressed (see scene/texture_compress.h), read through CUDA
+// texture objects. The texture unit does the decompression, the bilinear and
+// trilinear filtering and the wrap mode. Two objects share the image: `obj`
+// returns the stored values, `obj_srgb` decodes sRGB color to linear. (Typed
+// as unsigned long long, which is what cudaTextureObject_t is, so this header
+// doesn't need the CUDA headers.)
 typedef struct GPUTexture {
-  long long offset;   // index of the first texel
-  int w, h;
-  int wrap_s, wrap_t; // TextureWrap
+  unsigned long long obj, obj_srgb;
+  int w, h;     // level 0 size, in texels
+  int format;   // TexFormat; BC5 normal maps store only x and y
 } GPUTexture_t;
+// GPUTexture::format of BC5 normal maps (TEX_FMT_BC5 in texture_compress.h)
+#define GPU_TEX_FMT_BC5 3
 
 // A material slot's texture reference, including KHR_texture_transform:
 //   uv' = (m[0] u + m[1] v + m[2],  m[3] u + m[4] v + m[5])
@@ -148,7 +155,6 @@ typedef struct GPUSceneView {
   const GPUBSDF*      bsdfs; // indexed by GPUPrimitive::bsdf_id
   const GPULight*     lights;
   const GPUTexture*   textures;
-  const uint32_t*     texels;
   int num_primitives;
   int num_bsdfs;
   int num_lights;
@@ -219,9 +225,17 @@ struct GPUScene {
   // mode rebuilds the geometry, but the textures never change).
   GPUTexture* textures = nullptr;
   size_t num_textures = 0;
-  uint32_t* texels = nullptr;
-  size_t num_texels = 0;
   const TextureSet* uploaded_textures = nullptr; // identity of what's on device
+  // What the device holds for them (UNREVIEWED CLAUDE CODE): one mipmapped
+  // array per image (cudaMipmappedArray_t), two texture objects per texture
+  std::vector<void*> tex_arrays;
+  std::vector<unsigned long long> tex_objects;
+  size_t tex_bytes = 0;      // device memory of the arrays
+  size_t tex_rgba8_bytes = 0; // what level 0 alone would take as plain RGBA8
+  // How the uploaded materials use each texture (TexUsage bits, indexed like
+  // TextureSet::textures). Filled by upload(primitives), read by
+  // upload_textures to pick each image's format.
+  std::vector<unsigned> tex_usage;
 
   GPUScene() = default;
   ~GPUScene() { free(); free_textures(); }
@@ -262,7 +276,6 @@ struct GPUScene {
     v.bsdfs = bsdfs;
     v.lights = lights;
     v.textures = textures;
-    v.texels = texels;
     v.num_primitives = (int)num_primitives;
     v.num_bsdfs = (int)num_bsdfs;
     v.num_lights = (int)num_lights;

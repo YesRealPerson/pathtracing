@@ -5,6 +5,7 @@
 #include "scene/primitive.h"
 #include "scene/sphere.h"
 #include "pathtracer/bsdf.h"
+#include "scene/texture_compress.h"
 
 #include <cuda_runtime.h>
 
@@ -194,6 +195,25 @@ namespace CGL
     upload_array(&this->bsdfs, GPUbsdfs);
     this->num_bsdfs = GPUbsdfs.size();
 
+    // How each texture is used, so upload_textures can pick its format
+    // (UNREVIEWED CLAUDE CODE)
+    this->tex_usage.clear();
+    auto use = [&](const GPUTexRef &r, unsigned bits) {
+      if (r.tex < 0)
+        return;
+      if ((size_t)r.tex >= this->tex_usage.size())
+        this->tex_usage.resize(r.tex + 1, 0u);
+      this->tex_usage[r.tex] |= bits;
+    };
+    for (const GPUBSDF_t &b : GPUbsdfs)
+    {
+      use(b.base_tex, TEX_USE_SRGB | (b.alpha_mode != GPU_ALPHA_OPAQUE ? TEX_USE_ALPHA : 0u));
+      use(b.emit_tex, TEX_USE_SRGB);
+      use(b.normal_tex, TEX_USE_NORMAL);
+      if (b.type == PBR)
+        use(b.mr_tex, TEX_USE_LINEAR);
+    }
+
     fprintf(stdout, "[GPUScene] Uploaded %zu primitives\n", this->num_primitives);
   }
 
@@ -234,13 +254,15 @@ namespace CGL
     double ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0).count();
     size_t b_prims = num_primitives * sizeof(GPUPrimitive_t);
-    size_t b_tex = num_texels * sizeof(uint32_t) + num_textures * sizeof(GPUTexture_t);
+    size_t b_tex = tex_bytes + num_textures * sizeof(GPUTexture_t);
     fprintf(stdout,
             "[GPUScene] Primitives %.1f MB, %zu textures %.1f MB "
             "(%.0f ms); total %.1f MB\n",
             mb(b_prims), num_textures, mb(b_tex), ms, mb(b_prims + b_tex));
   }
 
+  // UNREVIEWED CLAUDE CODE: block-compressed, mipmapped CUDA arrays read
+  // through texture objects (see scene/texture_compress.h)
   void GPUScene::upload_textures(TextureSet *set)
   {
     if (set == uploaded_textures)
@@ -248,40 +270,122 @@ namespace CGL
     free_textures();
     if (!set || set->textures.empty())
       return;
+    auto t0 = std::chrono::steady_clock::now();
 
-    // One flat texel array; each image gets an offset. Several textures
-    // (image + wrap mode) may point at the same image.
-    std::vector<long long> image_offset(set->images.size(), 0);
-    size_t total = 0;
+    const char *unc = getenv("PT_TEX_UNCOMPRESSED");
+    const bool compress = !(unc && unc[0] == '1');
+
+    // An image's usage is everything any texture (sampler) on it is used for
+    std::vector<unsigned> image_usage(set->images.size(), 0u);
+    for (size_t t = 0; t < set->textures.size(); t++)
+      if (t < tex_usage.size() && set->textures[t].image >= 0)
+        image_usage[set->textures[t].image] |= tex_usage[t];
+
+    size_t free_before = 0, total_mem = 0;
+    CUDA_CALL(cudaMemGetInfo(&free_before, &total_mem));
+    std::vector<cudaMipmappedArray_t> arrays(set->images.size(), nullptr);
+    std::vector<int> formats(set->images.size(), TEX_FMT_RGBA8);
+    size_t count[4] = {0, 0, 0, 0};
     for (size_t i = 0; i < set->images.size(); i++)
     {
-      image_offset[i] = (long long)total;
-      total += set->images[i].rgba.size();
+      TextureImage &img = set->images[i];
+      if (img.w <= 0 || img.h <= 0 || img.rgba.empty())
+        continue;
+      const int format = choose_texture_format(image_usage[i], compress);
+      const EncodedTexture enc = encode_texture(img, format, image_usage[i]);
+      // The host copy is no longer needed once encoded
+      std::vector<uint32_t>().swap(img.rgba);
+      if (enc.levels.empty())
+        continue;
+
+      cudaChannelFormatDesc fd;
+      switch (format)
+      {
+      case TEX_FMT_BC1: fd = cudaCreateChannelDesc<cudaChannelFormatKindUnsignedBlockCompressed1>(); break;
+      case TEX_FMT_BC3: fd = cudaCreateChannelDesc<cudaChannelFormatKindUnsignedBlockCompressed3>(); break;
+      case TEX_FMT_BC5: fd = cudaCreateChannelDesc<cudaChannelFormatKindUnsignedBlockCompressed5>(); break;
+      default:          fd = cudaCreateChannelDesc<uchar4>(); break;
+      }
+      cudaMipmappedArray_t mip = nullptr;
+      CUDA_CALL(cudaMallocMipmappedArray(&mip, &fd, make_cudaExtent(img.w, img.h, 0),
+                                         (unsigned)enc.levels.size()));
+      for (size_t l = 0; l < enc.levels.size(); l++)
+      {
+        const EncodedLevel &lv = enc.levels[l];
+        cudaArray_t level = nullptr;
+        CUDA_CALL(cudaGetMipmappedArrayLevel(&level, mip, (unsigned)l));
+        // BC formats copy whole rows of 4x4 blocks
+        CUDA_CALL(cudaMemcpy2DToArray(level, 0, 0, lv.data.data(), lv.row_bytes, lv.row_bytes,
+                                      lv.rows, cudaMemcpyHostToDevice));
+        tex_bytes += lv.data.size();
+      }
+      tex_rgba8_bytes += (size_t)img.w * img.h * 4;
+      arrays[i] = mip;
+      formats[i] = format;
+      count[format]++;
+      tex_arrays.push_back(mip);
     }
 
+    auto address_mode = [](int wrap) {
+      return wrap == TEX_WRAP_CLAMP    ? cudaAddressModeClamp
+             : wrap == TEX_WRAP_MIRROR ? cudaAddressModeMirror
+                                       : cudaAddressModeWrap;
+    };
     std::vector<GPUTexture_t> textures;
     for (const TextureSampler &t : set->textures)
     {
-      const TextureImage &img = set->images[t.image];
-      textures.push_back({image_offset[t.image], img.w, img.h, t.wrap_s, t.wrap_t});
-    }
-
-    CUDA_CALL(cudaMalloc(&this->texels, sizeof(uint32_t) * std::max<size_t>(total, 1)));
-    for (size_t i = 0; i < set->images.size(); i++)
-    {
-      const std::vector<uint32_t> &px = set->images[i].rgba;
-      if (!px.empty())
-        CUDA_CALL(cudaMemcpy(this->texels + image_offset[i], px.data(),
-                             sizeof(uint32_t) * px.size(), cudaMemcpyHostToDevice));
+      GPUTexture_t g = {};
+      g.format = TEX_FMT_RGBA8;
+      if (t.image >= 0 && arrays[t.image])
+      {
+        const TextureImage &img = set->images[t.image];
+        g.w = img.w;
+        g.h = img.h;
+        g.format = formats[t.image];
+        cudaResourceDesc rd = {};
+        rd.resType = cudaResourceTypeMipmappedArray;
+        rd.res.mipmap.mipmap = arrays[t.image];
+        cudaTextureDesc td = {};
+        td.addressMode[0] = address_mode(t.wrap_s);
+        td.addressMode[1] = address_mode(t.wrap_t);
+        td.filterMode = cudaFilterModeLinear;       // bilinear within a level
+        td.mipmapFilterMode = cudaFilterModeLinear; // and between levels
+        td.readMode = cudaReadModeNormalizedFloat;  // bytes -> [0, 1]
+        td.normalizedCoords = 1;
+        td.maxMipmapLevelClamp = 1000.f; // the array's own level count limits it
+        cudaTextureObject_t obj = 0, obj_srgb = 0;
+        CUDA_CALL(cudaCreateTextureObject(&obj, &rd, &td, nullptr));
+        if (g.format == TEX_FMT_BC5)
+          obj_srgb = obj; // normal maps are never read as color
+        else
+        {
+          td.sRGB = 1; // the texture unit decodes sRGB before filtering
+          CUDA_CALL(cudaCreateTextureObject(&obj_srgb, &rd, &td, nullptr));
+          tex_objects.push_back(obj_srgb);
+        }
+        tex_objects.push_back(obj);
+        g.obj = obj;
+        g.obj_srgb = obj_srgb;
+      }
+      textures.push_back(g);
     }
     upload_array(&this->textures, textures);
     this->num_textures = textures.size();
-    this->num_texels = total;
-
-    // The device copy lives as long as this GPUScene; drop the host copy.
-    for (TextureImage &img : set->images)
-      std::vector<uint32_t>().swap(img.rgba);
     uploaded_textures = set;
+
+    size_t free_after = 0;
+    CUDA_CALL(cudaMemGetInfo(&free_after, &total_mem));
+    const double ms = std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - t0).count();
+    // GPU memory as the driver reports it (includes allocation padding)
+    fprintf(stdout,
+            "[GPUScene] Textures: %zu images (%zu BC1, %zu BC3, %zu BC5, %zu RGBA8), "
+            "mipmapped: %.1f MB on the GPU (data %.1f MB; plain RGBA8 without mips "
+            "would be %.1f MB), encoded in %.0f ms\n",
+            arrays.size(), count[TEX_FMT_BC1], count[TEX_FMT_BC3], count[TEX_FMT_BC5],
+            count[TEX_FMT_RGBA8],
+            mb(free_before > free_after ? free_before - free_after : 0), mb(tex_bytes),
+            mb(tex_rgba8_bytes), ms);
   }
 
   void GPUScene::free()
@@ -299,12 +403,16 @@ namespace CGL
 
   void GPUScene::free_textures()
   {
+    for (unsigned long long o : tex_objects)
+      CUDA_CALL(cudaDestroyTextureObject((cudaTextureObject_t)o));
+    for (void *a : tex_arrays)
+      CUDA_CALL(cudaFreeMipmappedArray((cudaMipmappedArray_t)a));
+    tex_objects.clear();
+    tex_arrays.clear();
+    tex_bytes = tex_rgba8_bytes = 0;
     CUDA_CALL(cudaFree(this->textures));
-    CUDA_CALL(cudaFree(this->texels));
     this->textures = nullptr;
     this->num_textures = 0;
-    this->texels = nullptr;
-    this->num_texels = 0;
     this->uploaded_textures = nullptr;
   }
 
