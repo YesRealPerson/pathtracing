@@ -588,12 +588,19 @@ void Application::mouse_released(e_mouse_button b) {
   When in visualization mode, rotate.
 */
 void Application::mouse1_dragged(float x, float y) {
-  if (mode == RENDER_MODE) {
-    renderer->cell_br = Vector2D(x, screenH - y);
-    return;
-  }
   float dx = (x - mouseX);
   float dy = (y - mouseY);
+  if (mode == RENDER_MODE) {
+    if (renderer->render_cell) { // cell mode: the drag selects a cell
+      renderer->cell_br = Vector2D(x, screenH - y);
+      return;
+    }
+    // Full GPU render: look around (first person, the camera stays put) and
+    // restart the render from the new view
+    camera.look_by(-dy * (PI / screenH), -dx * (PI / screenW));
+    renderer->render_camera_moved();
+    return;
+  }
 
   if (mode == EDIT_MODE && scene->has_selection()) {
     scene->drag_selection(2 * dx / screenW, 2 * -dy / screenH,

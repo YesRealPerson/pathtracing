@@ -149,6 +149,12 @@ public:
    * If the pathtracer is in READY, transition to RENDERING.
    */
   void start_raytracing();
+  /**
+   * Full GPU render: the camera moved. A running render restarts from zero
+   * samples with the new view, without a new thread; a finished one renders
+   * again. Call on the GUI thread after moving the camera.
+   */
+  void render_camera_moved();
 
   void render_to_file(std::string filename, size_t x, size_t y, size_t dx, size_t dy);
 
@@ -224,6 +230,12 @@ public:
   GPUScene* gpu_scene = nullptr; ///< not owned
   GPURenderBuffers gpu_buffers;  ///< owned; device frame buffer + RNG states
   std::thread gpu_thread;        ///< runs raytrace_gpu(); joined by stop()
+  // The render thread never reads *camera (the GUI thread moves it): it gets
+  // a GPUCamera copy, set when the render starts and on every move.
+  std::mutex render_cam_mutex;   ///< guards render_cam and render_cam_closed
+  GPUCamera render_cam;          ///< camera for the full GPU render
+  std::atomic<bool> render_cam_changed{false}; ///< render_cam is newer than the one in use
+  bool render_cam_closed = false; ///< render thread is past its samples
 
   // Integration state //
 

@@ -297,6 +297,14 @@ void RaytracedRenderer::start_raytracing() {
   frameBuffer.clear();
   // Ensure thread finished previous job
   if (gpu_thread.joinable()) gpu_thread.join();
+  // Copy the camera here, on the GUI thread, so the render thread never
+  // reads the Camera while a drag changes it (see render_camera_moved)
+  {
+    lock_guard<std::mutex> lk(render_cam_mutex);
+    render_cam = camera->to_gpu();
+    render_cam_changed = false;
+    render_cam_closed = false;
+  }
   // Spawn GPU thread
   gpu_thread = std::thread(&RaytracedRenderer::raytrace_gpu, this);
 }
@@ -319,14 +327,63 @@ void RaytracedRenderer::raytrace_gpu() {
   gpu_scene->maxTolerance = (float)pt->maxTolerance;
   render_init(gpu_buffers, (int)w, (int)h); // (re)allocates if size changed, zeroes accumulator
   const GPUSceneView view = gpu_scene->view();
-  const GPUCamera cam = camera->to_gpu();
+  GPUCamera cam;
+  {
+    lock_guard<std::mutex> lk(render_cam_mutex);
+    cam = render_cam;
+  }
   const int ns_aa = std::max(1, (int)pt->ns_aa);
-  for (int s = 0; s < ns_aa; s++) {
-    if (!continueRaytracing) break; // stop() was called
-    render(view, cam, gpu_buffers);
-    fprintf(stdout, "\r[PathTracer] Progress: %5.1f%% (%d/%d spp)",
-            100.0 * (s+1) / ns_aa, (s+1), ns_aa);
-    fflush(stdout);
+
+  // Shows the image so far (the GPU sums, divided by each pixel's sample
+  // count), so a drag shows its new view while the render is still going
+  auto show = [&]() {
+    render_readback(gpu_buffers, pt->sampleBuffer.data.data());
+    pt->write_to_framebuffer(frameBuffer, 0, 0, w, h);
+  };
+  Timer display;
+  display.start();
+
+  int s = 0;
+  while (true) {
+    for (; s < ns_aa; s++) {
+      if (!continueRaytracing) break; // stop() was called
+      // The camera was dragged: take the new view and start over from zero
+      // samples (same thread, same buffers; render_init zeroes them)
+      bool restarted = false;
+      if (render_cam_changed.exchange(false)) {
+        {
+          lock_guard<std::mutex> lk(render_cam_mutex);
+          cam = render_cam;
+        }
+        render_init(gpu_buffers, (int)w, (int)h);
+        s = 0;
+        restarted = true;
+        timer.start(); // the reported time is for the final view only
+      }
+      render(view, cam, gpu_buffers);
+      fprintf(stdout, "\r[PathTracer] Progress: %5.1f%% (%d/%d spp)",
+              100.0 * (s+1) / ns_aa, (s+1), ns_aa);
+      fflush(stdout);
+      display.stop();  // Timer::duration() is last start() -> last stop()
+      // After a move, show the first sample right away so the drag feels
+      // live; otherwise about 4 times a second
+      if (restarted || display.duration() > 0.25) {
+        show();
+        display.start();
+      }
+    }
+    // Stop taking camera moves (render_camera_moved checks render_cam_closed
+    // under the same lock). A move that came in after the last sample's check
+    // would otherwise be lost, leaving the old view on screen: render that
+    // view too (s = 0; the restart check at the loop's top picks it up).
+    {
+      lock_guard<std::mutex> lk(render_cam_mutex);
+      if (!continueRaytracing || !render_cam_changed) {
+        render_cam_closed = true;
+        break;
+      }
+    }
+    s = 0;
   }
   fprintf(stdout, "\n");
   render_readback(gpu_buffers, pt->sampleBuffer.data.data());
@@ -344,6 +401,27 @@ void RaytracedRenderer::raytrace_gpu() {
     state = DONE;
   }
   cv_done.notify_one();
+}
+
+void RaytracedRenderer::render_camera_moved() {
+  if (!gpu_scene || gpu_scene->num_nodes == 0) return; // nothing renders without it
+  {
+    lock_guard<std::mutex> lk(render_cam_mutex);
+    if (state == RENDERING && !render_cam_closed) {
+      // Hand the new view to the running render thread; it restarts at its
+      // next sample. Cheaper than stop() + start_raytracing() (a thread
+      // join and a new thread) on every mouse-move event of a drag.
+      render_cam = camera->to_gpu();
+      render_cam_changed = true;
+      return;
+    }
+  }
+  // Finished, or past its last sample (closed): start a new render from the
+  // new view. stop() waits for the thread to finish its readback.
+  if (state == RENDERING || state == DONE) {
+    stop();
+    start_raytracing();
+  }
 }
 
 void RaytracedRenderer::render_to_file(string filename, size_t x, size_t y, size_t dx, size_t dy) {

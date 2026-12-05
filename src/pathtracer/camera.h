@@ -66,6 +66,12 @@ class Camera {
   */
   void rotate_by(const double dPhi, const double dTheta);
 
+  /*
+    First-person look: same (phi, theta) update as rotate_by, but the camera
+    stays put and the target swings around it (rotate_by orbits instead).
+  */
+  void look_by(const double dPhi, const double dTheta);
+
   Vector3D position() const { return pos; }
   Vector3D view_point() const { return targetPos; }
   Vector3D up_dir() const { return c2w[1]; }

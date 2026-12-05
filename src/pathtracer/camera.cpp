@@ -118,6 +118,22 @@ void Camera::rotate_by(const double dPhi, const double dTheta) {
 }
 
 /**
+ * First-person look: same (phi, theta) update as rotate_by, but the camera
+ * position stays put and the target moves around it instead.
+ */
+void Camera::look_by(const double dPhi, const double dTheta) {
+  // Stay a little away from straight up / down, where the up vector flips
+  phi = clamp(phi + dPhi, 0.01, (double) PI - 0.01);
+  theta += dTheta;
+  const double sinPhi = sin(phi);
+  const Vector3D dirToCamera(r * sinPhi * sin(theta),
+                             r * cos(phi),
+                             r * sinPhi * cos(theta));
+  targetPos = pos - dirToCamera;
+  compute_position(); // rebuilds c2w; pos = targetPos + dirToCamera is unchanged
+}
+
+/**
  * This function computes the camera position, basis vectors, and the view matrix
  */
 void Camera::compute_position() {
