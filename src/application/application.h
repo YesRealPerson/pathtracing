@@ -119,9 +119,9 @@ class Application : public Renderer {
   }
 
   enum Mode {
-    EDIT_MODE,
+    PREVIEW_MODE,
     RENDER_MODE,
-    VISUALIZE_MODE
+    REALTIME_MODE
   };
 
 private:
@@ -130,7 +130,8 @@ private:
 
   Mode mode;
 
-  void to_edit_mode();
+  void to_preview_mode();
+  void to_realtime_mode();
   void set_up_pathtracer();
 
   GLScene::Scene *scene;

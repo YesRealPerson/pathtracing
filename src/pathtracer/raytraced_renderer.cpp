@@ -209,6 +209,12 @@ void RaytracedRenderer::update_screen() {
       if (render_cell)
         visualize_cell();
       break;
+    case REALTIME:
+      realtime();
+      break;
+    case REALTIME_D:
+      preview();
+      break;
   }
 }
 
@@ -262,6 +268,12 @@ void RaytracedRenderer::start_visualizing() {
   state = VISUALIZE;
 }
 
+void RaytracedRenderer::start_realtime(bool debug) {
+  if (state != READY) return;
+  if (!debug) state = REALTIME;
+  else state = REALTIME_D;
+}
+
 /**
  * If the pathtracer is in READY, transition to RENDERING.
  */
@@ -273,7 +285,6 @@ void RaytracedRenderer::start_raytracing() {
 
   state = RENDERING;
   continueRaytracing = true;
-  workerDoneCount = 0;
 
   size_t width = frameBuffer.w;
   size_t height = frameBuffer.h;
@@ -299,6 +310,36 @@ void RaytracedRenderer::start_raytracing() {
   if (gpu_thread.joinable()) gpu_thread.join();
   // Spawn GPU thread
   gpu_thread = std::thread(&RaytracedRenderer::raytrace_gpu, this);
+}
+
+void RaytracedRenderer::preview() {
+  size_t w = frameBuffer.w, h = frameBuffer.h;
+  render_init(gpu_buffers, (int)w, (int)h);
+  const GPUSceneView view = gpu_scene->view();
+  const GPUCamera cam = camera->to_gpu();
+  render_preview(view, cam, gpu_buffers);
+  render_readback(gpu_buffers, pt->sampleBuffer.data.data());
+  pt->write_to_framebuffer(frameBuffer, 0, 0, w, h);
+}
+
+void RaytracedRenderer::realtime() {
+  size_t w = frameBuffer.w, h = frameBuffer.h;
+  gpu_scene->ns_aa = pt->ns_aa;
+  gpu_scene->max_ray_depth = pt->max_ray_depth;
+  gpu_scene->ns_area_light = pt->ns_area_light;
+  gpu_scene->samples_per_batch = pt->samplesPerBatch;
+  gpu_scene->maxTolerance = (float)pt->maxTolerance;
+  render_init(gpu_buffers, (int)w, (int)h);
+  const GPUSceneView view = gpu_scene->view();
+  const GPUCamera cam = camera->to_gpu();
+  const int ns_aa = std::max(1, (int)pt->ns_aa);
+  
+  for (int s = 0; s < ns_aa; s++) {
+    if (!continueRaytracing) break; // stop() was called
+    render(view, cam, gpu_buffers);
+  }
+  render_readback(gpu_buffers, pt->sampleBuffer.data.data());
+  pt->write_to_framebuffer(frameBuffer, 0, 0, w, h);
 }
 
 void RaytracedRenderer::raytrace_gpu() {
@@ -668,43 +709,6 @@ void RaytracedRenderer::raytrace_cell(ImageBuffer& buffer) {
 
 void RaytracedRenderer::autofocus(Vector2D loc) {
   pt->autofocus(loc);
-}
-
-// DEPRECIATED
-void RaytracedRenderer::worker_thread() {
-
-  Timer timer;
-  timer.start();
-
-  WorkItem work;
-  while (continueRaytracing && workQueue.try_get_work(&work)) {
-    raytrace_tile(work.tile_x, work.tile_y, work.tile_w, work.tile_h);
-    { 
-      lock_guard<std::mutex> lk(m_done);
-      ++tilesDone;
-      cout << "\r[PathTracer] Rendering... " << int((double)tilesDone/tilesTotal * 100) << '%';
-      cout.flush();
-    }
-  }
-
-  workerDoneCount++;
-  if (!continueRaytracing && workerDoneCount == numWorkerThreads) {
-    timer.stop();
-    fprintf(stdout, "\n[PathTracer] Rendering canceled!\n");
-    state = READY;
-  }
-
-  if (continueRaytracing && workerDoneCount == numWorkerThreads) {
-    timer.stop();
-    fprintf(stdout, "\r[PathTracer] Rendering... 100%%! (%.4fs)\n", timer.duration());
-    fprintf(stdout, "[PathTracer] BVH traced %llu rays.\n", bvh->total_rays);
-    fprintf(stdout, "[PathTracer] Average speed %.4f million rays per second.\n", (double)bvh->total_rays / timer.duration() * 1e-6);
-    fprintf(stdout, "[PathTracer] Averaged %f intersection tests per ray.\n", (((double)bvh->total_isects)/bvh->total_rays));
-
-    lock_guard<std::mutex> lk(m_done);
-    state = DONE;
-    cv_done.notify_one();
-  }
 }
 
 void RaytracedRenderer::save_image(string filename, ImageBuffer* buffer) {

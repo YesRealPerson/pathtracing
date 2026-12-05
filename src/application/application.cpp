@@ -86,7 +86,7 @@ void Application::init() {
     initialize_style();
   }
 
-  mode = EDIT_MODE;
+  mode = PREVIEW_MODE;
   scene = nullptr;
 
 
@@ -146,18 +146,7 @@ void Application::update_style() {
 
 void Application::render() {
   update_gl_camera();
-  switch (mode) {
-    case EDIT_MODE:
-      if (show_coordinates) draw_coordinates();
-      scene->render_in_opengl();
-      if (show_hud) draw_hud();
-      break;
-    case VISUALIZE_MODE:
-      if (show_coordinates) draw_coordinates();
-    case RENDER_MODE:
-      renderer->update_screen();
-      break;
-  }
+  renderer->update_screen();
 
   debugger->render();
 }
@@ -195,7 +184,7 @@ void Application::resize(size_t w, size_t h) {
     set_projection_matrix();
   }
 
-  if (mode != EDIT_MODE) {
+  if (mode != PREVIEW_MODE) {
     renderer->set_frame_size(w, h);
   }
 }
@@ -210,20 +199,11 @@ void Application::set_projection_matrix() {
 }
 
 string Application::name() {
-  return "renderer";
+  return "pathtracer";
 }
 
 string Application::info() {
-  switch (mode) {
-    case EDIT_MODE:
-      return "MeshEdit";
-      break;
-    case RENDER_MODE:
-    case VISUALIZE_MODE:
-      return "renderer";
-      break;
-  }
-  return "";
+  return "pathtracer";
 }
 
 void Application::load(SceneInfo* sceneInfo) {
@@ -382,9 +362,7 @@ void Application::scroll_event(float offset_x, float offset_y) {
   update_style();
 
   switch(mode) {
-    case EDIT_MODE:
-    case VISUALIZE_MODE:
-      camera.move_forward(-offset_y * scroll_rate);
+    case PREVIEW_MODE:
       break;
     case RENDER_MODE:
       break;
@@ -428,12 +406,10 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
       if (event == EVENT_PRESS) {
         switch (key) {
           case 'e': case 'E':
-            to_edit_mode();
+            to_preview_mode();
             break;
-          case 'v': case 'V':
-            renderer->stop();
-            renderer->start_visualizing();
-            mode = VISUALIZE_MODE;
+          case 'f': case 'F':
+            to_realtime_mode();
             break;
           case 's': case 'S':
             renderer->save_image();
@@ -464,37 +440,13 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
         }
       }
       break;
-    case VISUALIZE_MODE:
-      if (event == EVENT_PRESS) {
-        switch(key) {
-          case 'e': case 'E':
-            to_edit_mode();
-            break;
-          case 'r': case 'R':
-            renderer->stop();
-            renderer->start_raytracing();
-            mode = RENDER_MODE;
-            break;
-          case ' ':
-            reset_camera();
-            break;
-          default:
-            renderer->key_press(key);
-        }
-      }
-      break;
-    case EDIT_MODE:
+    case PREVIEW_MODE:
       if (event == EVENT_PRESS) {
         switch(key) {
           case 'r': case 'R':
             set_up_pathtracer();
             renderer->start_raytracing();
             mode = RENDER_MODE;
-            break;
-          case 'v': case 'V':
-            set_up_pathtracer();
-            renderer->start_visualizing();
-            mode = VISUALIZE_MODE;
             break;
           case ' ':
             reset_camera();
@@ -532,7 +484,7 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
 void Application::mouse_pressed(e_mouse_button b) {
   switch (b) {
     case LEFT:
-      if (mode == EDIT_MODE) {
+      if (mode == PREVIEW_MODE) {
         if (scene->has_hover()) {
           scene->confirm_selection();
         } else {
@@ -595,7 +547,7 @@ void Application::mouse1_dragged(float x, float y) {
   float dx = (x - mouseX);
   float dy = (y - mouseY);
 
-  if (mode == EDIT_MODE && scene->has_selection()) {
+  if (mode == PREVIEW_MODE && scene->has_selection()) {
     scene->drag_selection(2 * dx / screenW, 2 * -dy / screenH,
                           get_world_to_3DH());
   } else {
@@ -616,23 +568,32 @@ void Application::mouse2_dragged(float x, float y) {
 }
 
 void Application::mouse_moved(float x, float y) {
-  if (mode != EDIT_MODE) return;
+  if (mode != PREVIEW_MODE) return;
   y = screenH - y; // Because up is down.
   // Converts x from [0, w] to [-1, 1], and similarly for y.
   Vector2D p(x * 2 / screenW - 1, y * 2 / screenH - 1);
   scene->update_selection(p, get_world_to_3DH());
 }
 
-void Application::to_edit_mode() {
-  if (mode == EDIT_MODE) return;
+void Application::to_preview_mode() {
+  if (mode == PREVIEW_MODE) return;
   renderer->stop();
   renderer->clear();
-  mode = EDIT_MODE;
+  renderer->start_realtime(true);
+  mode = PREVIEW_MODE;
+  mouse_moved(mouseX, mouseY);
+}
+void Application::to_realtime_mode() {
+  if (mode == REALTIME_MODE) return;
+  renderer->stop();
+  renderer->clear();
+  renderer->start_realtime(false);
+  mode = REALTIME_MODE;
   mouse_moved(mouseX, mouseY);
 }
 
 void Application::set_up_pathtracer() {
-  if (this->mode != EDIT_MODE) return;
+  if (this->mode != PREVIEW_MODE) return;
   this->renderer->set_camera(&this->camera);
   SceneObjects::Scene* static_scene = this->scene->get_static_scene();
   this->renderer->set_scene(static_scene);

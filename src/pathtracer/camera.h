@@ -54,7 +54,7 @@ class Camera {
     the camera moves by (dx, dy). Note that dx and dy are in screen coordinates,
     while d is in world-space coordinates (like pos/dir/up).
   */
-  void move_by(const double dx, const double dy, const double d);
+  void move_by(const float dx, const float dy, const float dz);
 
   /*
     Move the specified amount along the view axis.

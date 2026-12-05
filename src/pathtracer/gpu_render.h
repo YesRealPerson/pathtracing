@@ -30,6 +30,8 @@ void render_free(GPURenderBuffers &buf);
 
 // Traces one sample per pixel and adds it into buf.d_out. Blocks until done.
 void render(const GPUSceneView &scene, const GPUCamera cam, GPURenderBuffers &buf);
+// Debug version
+void render_preview(const GPUSceneView &scene, const GPUCamera cam, GPURenderBuffers &buf);
 
 // Copies the accumulator to host_out (w*h entries).
 void render_readback(const GPURenderBuffers &buf, Vector3D *host_out);

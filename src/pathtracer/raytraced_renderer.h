@@ -149,7 +149,7 @@ public:
    * If the pathtracer is in READY, transition to RENDERING.
    */
   void start_raytracing();
-
+  void start_realtime(bool debug);
   void render_to_file(std::string filename, size_t x, size_t y, size_t dx, size_t dy);
 
   void raytrace_cell(ImageBuffer& buffer);
@@ -180,6 +180,8 @@ public:
    * Render the full frame on the GPU (synchronously) and transition to DONE.
    */
   void raytrace_gpu();
+  void preview();
+  void realtime();
 
   /**
    * Build acceleration structures.
@@ -199,16 +201,14 @@ public:
    */
   void raytrace_tile(int tile_x, int tile_y, int tile_w, int tile_h);
 
-  /**
-   * Implementation of a ray tracer worker thread
-   */
-  void worker_thread();
 
   enum State {
     INIT,               ///< to be initialized
     READY,              ///< initialized ready to do stuff
     VISUALIZE,          ///< visualizing BVH accelerator aggregate
     RENDERING,          ///< started but not completed raytracing
+    REALTIME,           ///< Realtime raytracing
+    REALTIME_D,           ///< Realtime raytracing
     DONE                ///< started and completed raytracing
   };
 

@@ -89,12 +89,10 @@ void Camera::set_screen_size(const size_t screenW, const size_t screenH) {
 }
 
 /**
- * This function translates the camera position
+ * This function translates the camera position relative to its current orientation
  */
-void Camera::move_by(const double dx, const double dy, const double d) {
-  const double scaleFactor = d / screenDist;
-  const Vector3D displacement =
-    c2w[0] * (dx * scaleFactor) + c2w[1] * (dy * scaleFactor);
+void Camera::move_by(const float dx, const float dy, const float dz) {
+  const Vector3D displacement = c2w[0] * dx + Vector3D(0,1,0) * dy - c2w[2] * dz;
   pos += displacement;
   targetPos += displacement;
 }

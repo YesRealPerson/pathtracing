@@ -25,6 +25,13 @@
 
 namespace CGL
 {
+  __device__ inline Vector3D debug_shading(const Vector3D& d) {
+    return Vector3D(fabsf(d.r), fabsf(d.g), 0.f).unit();
+  }
+
+  __device__ inline Vector3D normal_shading(const Vector3D& n) {
+    return n * 0.5f + Vector3D(0.5f);
+  }
 
   // See Camera::generate_ray and GPU Camera
   __device__ inline GPURay camera_ray(const GPUCamera &c, float x, float y)
@@ -210,6 +217,37 @@ namespace CGL
     }
     return L_out;
   }
+
+  __global__ void render_preview_kernel(
+      GPUSceneView scene, GPUCamera cam,
+      Vector3D *accum, Vector3D *s12, bool *converge,
+      int w, int h,
+      curandStatePhilox4_32_10_t *states)
+  {
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= w || y >= h)
+      return;
+    int id = y * w + x;
+    GPURay r = camera_ray(cam, (x + 0.5f) / w, (y + 0.5f) / h);
+    GPUIntersect hit;
+    Vector3D L_out(0.f);
+    if (intersect_scene(scene, r, hit)) {
+      L_out = (hit.t == INFINITY) ? debug_shading(r.d) : normal_shading(hit.n);
+    }
+    accum[x + y * w] = L_out;   // same layout as HDRImageBuffer::update_pixel
+  }
+
+  void render_preview(const GPUSceneView &scene, const GPUCamera cam, GPURenderBuffers &buf)
+  {
+    if (!buf.states || !buf.d_out || scene.num_nodes == 0)
+      return;
+    render_preview_kernel<<<grid_for(buf.w, buf.h), kBlock>>>(scene, cam, buf.d_out, buf.s12, buf.converge,
+                                                      buf.w, buf.h, buf.states);
+    CUDA_CALL(cudaGetLastError());
+    CUDA_CALL(cudaDeviceSynchronize());
+  }
+
   __global__ void render_kernel(
       GPUSceneView scene, GPUCamera cam,
       Vector3D *accum, Vector3D *s12, bool *converge,
