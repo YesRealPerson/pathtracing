@@ -190,9 +190,9 @@ void Application::set_projection_matrix() {
                  camera.far_clip());
 }
 
-string Application::name() { return "pathtracer"; }
+string Application::name() { return ""; }
 
-string Application::info() { return "pathtracer"; }
+string Application::info() { return ""; }
 
 void Application::load(SceneInfo *sceneInfo) {
 
@@ -685,8 +685,7 @@ void Application::draw_hud() {
     std::string hud = "SPP: " + std::to_string(renderer->get_ns_aa()) +
                       "| Ray Depth: " + std::to_string(renderer->get_max_ray_depth()) +
                       "| Light Samples: " + std::to_string(renderer->get_ns_area_light());
-    float w = textManager.measure_width(hud, size);
-    float x0 = std::max(margin, (float)screenW - w - margin);
+    float x0 = 10.f;
     draw_string(x0, y0, hud, size, Color(0.15, 0.5, 0.15));
   }
 
