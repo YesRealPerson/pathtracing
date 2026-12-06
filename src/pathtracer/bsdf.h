@@ -223,8 +223,7 @@ private:
 
 /**
  * glTF metallic-roughness material: GGX microfacet specular over a Lambertian
- * base, mixed by metallic. Rendered on the GPU (PBR in gpu_pathtrace.cuh);
- * the CPU f / sample_f only cover the diffuse part.
+ * base, mixed by metallic.
  */
 class PBRBSDF : public BSDF {
  public:
@@ -245,6 +244,9 @@ class PBRBSDF : public BSDF {
   GPUTexRef metallic_roughness_tex = gpu_no_texture();
 
  private:
+  double spec_prob() const;
+  double pdf_value(const Vector3D wo, const Vector3D wi) const;
+
   Vector3D base_color;
   double metallic, roughness;
   CosineWeightedHemisphereSampler3D sampler;

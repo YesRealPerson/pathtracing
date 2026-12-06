@@ -195,14 +195,18 @@ Vector3D PathTracer::at_least_one_bounce_radiance(const Ray &r,
   Vector3D wi;
   double pdf;
   Vector3D fr = isect.bsdf->sample_f(w_out, &wi, &pdf);
-  Vector3D wiw = o2w * wi;
-  Ray x = Ray(hit_p + EPS_F * wiw, wiw, INF_D, depth);
-  Intersection temp;
-  if (this->bvh->intersect(x, &temp)) {
-      double theta = dot(isect.n, wiw);
-      // L_out += fr*at_least_one_bounce_radiance(x, temp)*theta/pdf;
-      L_out += fr * at_least_one_bounce_radiance(x, temp) * theta / pdf / 0.65;
-
+  if (pdf > 0.0 && fr.norm2() > 0.0) {
+    Vector3D wiw = o2w * wi;
+    Ray x = Ray(hit_p + EPS_F * wiw, wiw, INF_D, depth);
+    Intersection temp;
+    if (this->bvh->intersect(x, &temp)) {
+      double theta = fabs(dot(isect.n, wiw));
+      Vector3D bounce = at_least_one_bounce_radiance(x, temp);
+      if (isAccumBounces && isect.bsdf->is_delta()) {
+        bounce += temp.bsdf->get_emission();
+      }
+      L_out += fr * bounce * theta / pdf / 0.65;
+    }
   }
   return L_out;
 }
