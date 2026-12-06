@@ -200,4 +200,37 @@ bool BSDF::refract(const Vector3D wo, Vector3D* wi, double ior) {
 
 }
 
+// PBR BSDF (UNREVIEWED CLAUDE CODE, ported from the OptiX branch) //
+
+Vector3D PBRBSDF::f(const Vector3D wo, const Vector3D wi) {
+  return base_color * ((1.0 - metallic) / PI);  // diffuse part only (CPU)
+}
+
+Vector3D PBRBSDF::sample_f(const Vector3D wo, Vector3D* wi, double* pdf) {
+  *wi = sampler.get_sample(pdf);
+  return f(wo, *wi);
+}
+
+void PBRBSDF::createGPU(GPUBSDF_t* bsdf) const {
+  bsdf->type = PBR;
+  bsdf->reflectance = base_color;
+  bsdf->transmittance = Vector3D();
+  bsdf->radiance = Vector3D();
+  bsdf->ior = 1.f;
+  bsdf->metallic = (float)metallic;
+  bsdf->roughness = (float)roughness;
+  bsdf->mr_tex = metallic_roughness_tex;
+}
+
+void PBRBSDF::render_debugger_node()
+{
+  if (ImGui::TreeNode(this, "PBR BSDF"))
+  {
+    DragDouble3("Base color", &base_color[0], 0.005);
+    DragDouble("Metallic", &metallic, 0.005);
+    DragDouble("Roughness", &roughness, 0.005);
+    ImGui::TreePop();
+  }
+}
+
 } // namespace CGL
