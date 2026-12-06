@@ -169,6 +169,13 @@ public:
    */
   void save_sampling_rate_image(std::string filename);
 
+  bool move_w = false;
+  bool move_a = false;
+  bool move_s = false;
+  bool move_d = false;
+  bool move_q = false;
+  bool move_e = false;
+
  private:
 
   /**

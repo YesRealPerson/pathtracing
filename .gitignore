@@ -7,3 +7,8 @@ out
 *.json
 Debug
 build.bat
+tools
+glb/large/
+blend/
+/*.png
+docs/md/

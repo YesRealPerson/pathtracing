@@ -75,27 +75,27 @@ namespace CGL
     
     float interior = dot(r.d, r.o-p.a);
     float nabla = interior * interior;
-    float second = (r.o-p.a).norm();
-    second *= second;
+    float second = (r.o-p.a).norm2();
     second -= p.b.y;
     nabla -= second;
     if(nabla < 0) {
       return false;
     }
-    float a = -interior + sqrt(nabla);
-    float b = -interior - sqrt(nabla);
+    float a = -interior + sqrtf(nabla);
+    float b = -interior - sqrtf(nabla);
     float t0 = min(a,b);
     float t1 = max(a,b);
 
-    hit.t = t0; // Choose lower t
+    float t = t0; // Choose lower t
     // If lower t out of bounds
     if (t0 < r.min_t || t0 > r.max_t)
     {
-      hit.t = t1;
       // Ensure upper t in bounds
       if (t1 < r.min_t || t1 > r.max_t)
         return false;
+      t = t1;
     }
+    hit.t = t;
     // it is the normalized vector pointing from the sphere center to the intersection point.
     hit.n = (r.o + hit.t * r.d - p.a).unit();
     hit.prim_id = prim_id;

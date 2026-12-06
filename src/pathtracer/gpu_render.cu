@@ -312,16 +312,7 @@ namespace CGL
       L_out = (hit.t == INFINITY) ? debug_shading(r.d) : normal_shading(hit.n);
     }
     accum[x + y * w] = L_out;   // same layout as HDRImageBuffer::update_pixel
-  }
-
-  void render_preview(const GPUSceneView &scene, const GPUCamera cam, GPURenderBuffers &buf)
-  {
-    if (!buf.states || !buf.d_out || scene.num_nodes == 0)
-      return;
-    render_preview_kernel<<<grid_for(buf.w, buf.h), kBlock>>>(scene, cam, buf.d_out, buf.s12, buf.converge,
-                                                      buf.w, buf.h, buf.states);
-    CUDA_CALL(cudaGetLastError());
-    CUDA_CALL(cudaDeviceSynchronize());
+    s12[id] = Vector3D(0.f, 0.f, 1.f);
   }
 
   __global__ void render_kernel(
@@ -493,6 +484,16 @@ namespace CGL
     if (!buf.states || !buf.d_out || scene.num_nodes == 0)
       return;
     render_kernel<<<grid_for(buf.w, buf.h), kBlock>>>(scene, cam, buf.d_out, buf.s12, buf.converge,
+                                                      buf.w, buf.h, buf.states);
+    CUDA_CALL(cudaGetLastError());
+    CUDA_CALL(cudaDeviceSynchronize());
+  }
+
+  void render_preview(const GPUSceneView &scene, const GPUCamera cam, GPURenderBuffers &buf)
+  {
+    if (!buf.states || !buf.d_out || scene.num_nodes == 0)
+      return;
+    render_preview_kernel<<<grid_for(buf.w, buf.h), kBlock>>>(scene, cam, buf.d_out, buf.s12, buf.converge,
                                                       buf.w, buf.h, buf.states);
     CUDA_CALL(cudaGetLastError());
     CUDA_CALL(cudaDeviceSynchronize());

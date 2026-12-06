@@ -1,13 +1,14 @@
 #include "application.h"
 
 #include "scene/gl_scene/ambient_light.h"
-#include "scene/gl_scene/environment_light.h"
-#include "scene/gl_scene/directional_light.h"
 #include "scene/gl_scene/area_light.h"
-#include "scene/gl_scene/point_light.h"
-#include "scene/gl_scene/spot_light.h"
-#include "scene/gl_scene/sphere.h"
+#include "scene/gl_scene/directional_light.h"
+#include "scene/gl_scene/environment_light.h"
 #include "scene/gl_scene/mesh.h"
+#include "scene/gl_scene/point_light.h"
+#include "scene/gl_scene/sphere.h"
+#include "scene/gl_scene/spot_light.h"
+
 
 using Collada::CameraInfo;
 using Collada::LightInfo;
@@ -20,23 +21,15 @@ namespace CGL {
 
 Application::Application(AppConfig config, bool gl) {
   gl_window = gl;
-  renderer = new RaytracedRenderer (
-    config.pathtracer_ns_aa,
-    config.pathtracer_max_ray_depth,
-    config.pathtracer_accumulate_bounces,
-    config.pathtracer_ns_area_light,
-    config.pathtracer_ns_diff,
-    config.pathtracer_ns_glsy,
-    config.pathtracer_ns_refr,
-    config.pathtracer_num_threads,
-    config.pathtracer_samples_per_patch,
-    config.pathtracer_max_tolerance,
-    config.pathtracer_envmap,
-    config.pathtracer_direct_hemisphere_sample,
-    config.pathtracer_filename,
-    config.pathtracer_lensRadius,
-    config.pathtracer_focalDistance
-  );
+  renderer = new RaytracedRenderer(
+      config.pathtracer_ns_aa, config.pathtracer_max_ray_depth,
+      config.pathtracer_accumulate_bounces, config.pathtracer_ns_area_light,
+      config.pathtracer_ns_diff, config.pathtracer_ns_glsy,
+      config.pathtracer_ns_refr, config.pathtracer_num_threads,
+      config.pathtracer_samples_per_patch, config.pathtracer_max_tolerance,
+      config.pathtracer_envmap, config.pathtracer_direct_hemisphere_sample,
+      config.pathtracer_filename, config.pathtracer_lensRadius,
+      config.pathtracer_focalDistance);
   filename = config.pathtracer_filename;
 }
 
@@ -45,15 +38,15 @@ Application::~Application() {
   delete debugger;
 
   delete renderer;
-
 }
 
-void visual_debugger(GLScene::Scene** parent_scene, Application::Mode* current_mode);
+void visual_debugger(GLScene::Scene **parent_scene,
+                     Application::Mode *current_mode);
 
 void Application::init() {
   if (gl_window) {
 
-    debugger = new VisualDebugger(&this->scene, (int*)&this->mode);
+    debugger = new VisualDebugger(&this->scene, (int *)&this->mode);
 
     textManager.init(use_hdpi);
     text_color = Color(1.0, 1.0, 1.0);
@@ -63,8 +56,8 @@ void Application::init() {
     // and lighting).
 
     // Set the integer bit vector representing which keys are down.
-    leftDown   = false;
-    rightDown  = false;
+    leftDown = false;
+    rightDown = false;
     middleDown = false;
 
     show_coordinates = true;
@@ -74,12 +67,12 @@ void Application::init() {
     glEnable(GL_LIGHTING);
 
     // Enable anti-aliasing and circular points.
-    glEnable( GL_LINE_SMOOTH );
-    glEnable( GL_POLYGON_SMOOTH );
+    glEnable(GL_LINE_SMOOTH);
+    glEnable(GL_POLYGON_SMOOTH);
     glEnable(GL_POINT_SMOOTH);
-    glHint( GL_LINE_SMOOTH_HINT, GL_NICEST );
-    glHint( GL_POLYGON_SMOOTH_HINT, GL_NICEST );
-    glHint(GL_POINT_SMOOTH_HINT,GL_NICEST);
+    glHint(GL_LINE_SMOOTH_HINT, GL_NICEST);
+    glHint(GL_POLYGON_SMOOTH_HINT, GL_NICEST);
+    glHint(GL_POINT_SMOOTH_HINT, GL_NICEST);
 
     // Initialize styles (colors, line widths, etc.) that will be used
     // to draw different types of mesh elements in various situations.
@@ -89,13 +82,13 @@ void Application::init() {
   mode = PREVIEW_MODE;
   scene = nullptr;
 
-
   // Make a dummy camera so resize() doesn't crash before the scene has been
   // loaded.
   // NOTE: there's a chicken-and-egg problem here, because loadScene
   // requires init, and init requires init_camera (which is only called by
   // loadScene).
-  screenW = 800; screenH = 600; // Default value
+  screenW = 800;
+  screenH = 600; // Default value
   CameraInfo cameraInfo;
   cameraInfo.hFov = 50;
   cameraInfo.vFov = 35;
@@ -106,30 +99,30 @@ void Application::init() {
 
 void Application::initialize_style() {
   // Colors.
-  defaultStyle.halfedgeColor = Color( 0.3, 0.3, 0.3);
-    hoverStyle.halfedgeColor = Color( 0.6, 0.6, 0.6);
-   selectStyle.halfedgeColor = Color( 1.0, 1.0, 1.0);
+  defaultStyle.halfedgeColor = Color(0.3, 0.3, 0.3);
+  hoverStyle.halfedgeColor = Color(0.6, 0.6, 0.6);
+  selectStyle.halfedgeColor = Color(1.0, 1.0, 1.0);
 
-  defaultStyle.faceColor = Color( 0.3, 0.3, 0.3);
-    hoverStyle.faceColor = Color( 0.6, 0.6, 0.6);
-   selectStyle.faceColor = Color( 1.0, 1.0, 1.0);
+  defaultStyle.faceColor = Color(0.3, 0.3, 0.3);
+  hoverStyle.faceColor = Color(0.6, 0.6, 0.6);
+  selectStyle.faceColor = Color(1.0, 1.0, 1.0);
 
-  defaultStyle.edgeColor = Color( 0.3, 0.3, 0.3);
-    hoverStyle.edgeColor = Color( 0.6, 0.6, 0.6);
-   selectStyle.edgeColor = Color( 1.0, 1.0, 1.0);
+  defaultStyle.edgeColor = Color(0.3, 0.3, 0.3);
+  hoverStyle.edgeColor = Color(0.6, 0.6, 0.6);
+  selectStyle.edgeColor = Color(1.0, 1.0, 1.0);
 
-  defaultStyle.vertexColor = Color( 0.3, 0.3, 0.3);
-    hoverStyle.vertexColor = Color( 0.6, 0.6, 0.6);
-   selectStyle.vertexColor = Color( 1.0, 1.0, 1.0);
+  defaultStyle.vertexColor = Color(0.3, 0.3, 0.3);
+  hoverStyle.vertexColor = Color(0.6, 0.6, 0.6);
+  selectStyle.vertexColor = Color(1.0, 1.0, 1.0);
 
   // Primitive sizes.
   defaultStyle.strokeWidth = 1.0;
-    hoverStyle.strokeWidth = 2.0;
-   selectStyle.strokeWidth = 2.0;
+  hoverStyle.strokeWidth = 2.0;
+  selectStyle.strokeWidth = 2.0;
 
   defaultStyle.vertexRadius = 4.0;
-    hoverStyle.vertexRadius = 8.0;
-   selectStyle.vertexRadius = 8.0;
+  hoverStyle.vertexRadius = 8.0;
+  selectStyle.vertexRadius = 8.0;
 }
 
 void Application::update_style() {
@@ -137,11 +130,11 @@ void Application::update_style() {
   float view_distance = (camera.position() - camera.view_point()).norm();
   float scale_factor = canonical_view_distance / view_distance;
 
-    hoverStyle.strokeWidth = 2.0 * scale_factor;
-   selectStyle.strokeWidth = 2.0 * scale_factor;
+  hoverStyle.strokeWidth = 2.0 * scale_factor;
+  selectStyle.strokeWidth = 2.0 * scale_factor;
 
-    hoverStyle.vertexRadius = 8.0 * scale_factor;
-   selectStyle.vertexRadius = 8.0 * scale_factor;
+  hoverStyle.vertexRadius = 8.0 * scale_factor;
+  selectStyle.vertexRadius = 8.0 * scale_factor;
 }
 
 void Application::render() {
@@ -166,13 +159,11 @@ void Application::update_gl_camera() {
   glMatrixMode(GL_MODELVIEW);
   glLoadIdentity();
 
-  const Vector3D& c = camera.position();
-  const Vector3D& r = camera.view_point();
-  const Vector3D& u = camera.up_dir();
+  const Vector3D &c = camera.position();
+  const Vector3D &r = camera.view_point();
+  const Vector3D &u = camera.up_dir();
 
-  gluLookAt(c.x, c.y, c.z,
-            r.x, r.y, r.z,
-            u.x, u.y, u.z);
+  gluLookAt(c.x, c.y, c.z, r.x, r.y, r.z, u.x, u.y, u.z);
 }
 
 void Application::resize(size_t w, size_t h) {
@@ -192,23 +183,17 @@ void Application::resize(size_t w, size_t h) {
 void Application::set_projection_matrix() {
   glMatrixMode(GL_PROJECTION);
   glLoadIdentity();
-  gluPerspective(camera.v_fov(),
-                 camera.aspect_ratio(),
-                 camera.near_clip(),
+  gluPerspective(camera.v_fov(), camera.aspect_ratio(), camera.near_clip(),
                  camera.far_clip());
 }
 
-string Application::name() {
-  return "pathtracer";
-}
+string Application::name() { return "pathtracer"; }
 
-string Application::info() {
-  return "pathtracer";
-}
+string Application::info() { return "pathtracer"; }
 
-void Application::load(SceneInfo* sceneInfo) {
+void Application::load(SceneInfo *sceneInfo) {
 
-  vector<Collada::Node>& nodes = sceneInfo->nodes;
+  vector<Collada::Node> &nodes = sceneInfo->nodes;
   vector<GLScene::SceneLight *> lights;
   vector<GLScene::SceneObject *> objects;
 
@@ -219,40 +204,39 @@ void Application::load(SceneInfo* sceneInfo) {
 
   int len = nodes.size();
   for (int i = 0; i < len; i++) {
-    Collada::Node& node = nodes[i];
+    Collada::Node &node = nodes[i];
     Collada::Instance *instance = node.instance;
-    const Matrix4x4& transform = node.transform;
+    const Matrix4x4 &transform = node.transform;
 
-    switch(instance->type) {
-      case Collada::Instance::CAMERA:
-        c = static_cast<CameraInfo*>(instance);
-        c_pos = (transform * Vector4D(c_pos,1)).to3D();
-        c_dir = (transform * Vector4D(c->view_dir,1)).to3D().unit();
-        init_camera(*c, transform);
-        break;
-      case Collada::Instance::LIGHT:
-      {
-        lights.push_back(
-          init_light(static_cast<LightInfo&>(*instance), transform));
-        break;
-      }
-      case Collada::Instance::SPHERE:
-        objects.push_back(
-          init_sphere(static_cast<SphereInfo&>(*instance), transform));
-        break;
-      case Collada::Instance::POLYMESH:
-        objects.push_back(
-          init_polymesh(static_cast<PolymeshInfo&>(*instance), transform));
-        break;
-      case Collada::Instance::MATERIAL:
-        init_material(static_cast<MaterialInfo&>(*instance));
-        break;
-     }
+    switch (instance->type) {
+    case Collada::Instance::CAMERA:
+      c = static_cast<CameraInfo *>(instance);
+      c_pos = (transform * Vector4D(c_pos, 1)).to3D();
+      c_dir = (transform * Vector4D(c->view_dir, 1)).to3D().unit();
+      init_camera(*c, transform);
+      break;
+    case Collada::Instance::LIGHT: {
+      lights.push_back(
+          init_light(static_cast<LightInfo &>(*instance), transform));
+      break;
+    }
+    case Collada::Instance::SPHERE:
+      objects.push_back(
+          init_sphere(static_cast<SphereInfo &>(*instance), transform));
+      break;
+    case Collada::Instance::POLYMESH:
+      objects.push_back(
+          init_polymesh(static_cast<PolymeshInfo &>(*instance), transform));
+      break;
+    case Collada::Instance::MATERIAL:
+      init_material(static_cast<MaterialInfo &>(*instance));
+      break;
+    }
   }
 
   scene = new GLScene::Scene(objects, lights);
 
-  const BBox& bbox = scene->get_bbox();
+  const BBox &bbox = scene->get_bbox();
   if (!bbox.empty()) {
 
     Vector3D target = bbox.centroid();
@@ -262,19 +246,11 @@ void Application::load(SceneInfo* sceneInfo) {
     double min_view_distance = canonical_view_distance / 10.0;
     double max_view_distance = canonical_view_distance * 20.0;
 
-    canonicalCamera.place(target,
-                          acos(c_dir.y),
-                          atan2(c_dir.x, c_dir.z),
-                          view_distance,
-                          min_view_distance,
-                          max_view_distance);
+    canonicalCamera.place(target, acos(c_dir.y), atan2(c_dir.x, c_dir.z),
+                          view_distance, min_view_distance, max_view_distance);
 
-    camera.place(target,
-                acos(c_dir.y),
-                atan2(c_dir.x, c_dir.z),
-                view_distance,
-                min_view_distance,
-                max_view_distance);
+    camera.place(target, acos(c_dir.y), atan2(c_dir.x, c_dir.z), view_distance,
+                 min_view_distance, max_view_distance);
 
     set_scroll_rate();
   }
@@ -282,37 +258,38 @@ void Application::load(SceneInfo* sceneInfo) {
   // set default draw styles for meshEdit -
   scene->set_draw_styles(&defaultStyle, &hoverStyle, &selectStyle);
 
+  if (gl_window) {
+    to_preview_mode();
+  }
 }
 
-void Application::init_camera(CameraInfo& cameraInfo,
-                              const Matrix4x4& transform) {
+void Application::init_camera(CameraInfo &cameraInfo,
+                              const Matrix4x4 &transform) {
   camera.configure(cameraInfo, screenW, screenH);
   canonicalCamera.configure(cameraInfo, screenW, screenH);
   if (gl_window)
     set_projection_matrix();
 }
 
-void Application::reset_camera() {
-  camera.copy_placement(canonicalCamera);
-}
+void Application::reset_camera() { camera.copy_placement(canonicalCamera); }
 
-GLScene::SceneLight *Application::init_light(LightInfo& light,
-                                        const Matrix4x4& transform) {
-  switch(light.light_type) {
-    case Collada::LightType::NONE:
-      break;
-    case Collada::LightType::AMBIENT:
-      return new GLScene::AmbientLight(light);
-    case Collada::LightType::DIRECTIONAL:
-      return new GLScene::DirectionalLight(light, transform);
-    case Collada::LightType::AREA:
-      return new GLScene::AreaLight(light, transform);
-    case Collada::LightType::POINT:
-      return new GLScene::PointLight(light, transform);
-    case Collada::LightType::SPOT:
-      return new GLScene::SpotLight(light, transform);
-    default:
-      break;
+GLScene::SceneLight *Application::init_light(LightInfo &light,
+                                             const Matrix4x4 &transform) {
+  switch (light.light_type) {
+  case Collada::LightType::NONE:
+    break;
+  case Collada::LightType::AMBIENT:
+    return new GLScene::AmbientLight(light);
+  case Collada::LightType::DIRECTIONAL:
+    return new GLScene::DirectionalLight(light, transform);
+  case Collada::LightType::AREA:
+    return new GLScene::AreaLight(light, transform);
+  case Collada::LightType::POINT:
+    return new GLScene::PointLight(light, transform);
+  case Collada::LightType::SPOT:
+    return new GLScene::SpotLight(light, transform);
+  default:
+    break;
   }
   return nullptr;
 }
@@ -324,15 +301,15 @@ GLScene::SceneLight *Application::init_light(LightInfo& light,
  * is ignored since it's a sphere, translation is determined by transforming the
  * origin, and scaling is determined by transforming an arbitrary unit vector.
  */
-GLScene::SceneObject *Application::init_sphere(
-    SphereInfo& sphere, const Matrix4x4& transform) {
-  const Vector3D& position = (transform * Vector4D(0, 0, 0, 1)).projectTo3D();
+GLScene::SceneObject *Application::init_sphere(SphereInfo &sphere,
+                                               const Matrix4x4 &transform) {
+  const Vector3D &position = (transform * Vector4D(0, 0, 0, 1)).projectTo3D();
   double scale = (transform * Vector4D(1, 0, 0, 0)).to3D().norm();
   return new GLScene::Sphere(sphere, position, scale);
 }
 
-GLScene::SceneObject *Application::init_polymesh(
-    PolymeshInfo& polymesh, const Matrix4x4& transform) {
+GLScene::SceneObject *Application::init_polymesh(PolymeshInfo &polymesh,
+                                                 const Matrix4x4 &transform) {
   return new GLScene::Mesh(polymesh, transform);
 }
 
@@ -340,7 +317,7 @@ void Application::set_scroll_rate() {
   scroll_rate = canonical_view_distance / 10;
 }
 
-void Application::init_material(MaterialInfo& material) {
+void Application::init_material(MaterialInfo &material) {
   // TODO : Support Materials.
 }
 
@@ -361,147 +338,186 @@ void Application::scroll_event(float offset_x, float offset_y) {
 
   update_style();
 
-  switch(mode) {
-    case PREVIEW_MODE:
-      break;
-    case RENDER_MODE:
-      break;
+  switch (mode) {
+  case PREVIEW_MODE:
+  case REALTIME_MODE:
+    if (offset_y > 0) {
+      camera.speed_up();
+    } else if (offset_y < 0) {
+      camera.speed_down();
+    }
+    break;
+  case RENDER_MODE:
+    break;
   }
 }
 
 void Application::mouse_event(int key, int event, unsigned char mods) {
-  switch(event) {
-    case EVENT_PRESS:
-      switch(key) {
-        case MOUSE_LEFT:
-          mouse_pressed(LEFT);
-          break;
-        case MOUSE_RIGHT:
-          mouse_pressed(RIGHT);
-          break;
-        case MOUSE_MIDDLE:
-          mouse_pressed(MIDDLE);
-          break;
-      }
+  switch (event) {
+  case EVENT_PRESS:
+    switch (key) {
+    case MOUSE_LEFT:
+      mouse_pressed(LEFT);
       break;
-    case EVENT_RELEASE:
-      switch(key) {
-        case MOUSE_LEFT:
-          mouse_released(LEFT);
-          break;
-        case MOUSE_RIGHT:
-          mouse_released(RIGHT);
-          break;
-        case MOUSE_MIDDLE:
-          mouse_released(MIDDLE);
-          break;
-      }
+    case MOUSE_RIGHT:
+      mouse_pressed(RIGHT);
       break;
+    case MOUSE_MIDDLE:
+      mouse_pressed(MIDDLE);
+      break;
+    }
+    break;
+  case EVENT_RELEASE:
+    switch (key) {
+    case MOUSE_LEFT:
+      mouse_released(LEFT);
+      break;
+    case MOUSE_RIGHT:
+      mouse_released(RIGHT);
+      break;
+    case MOUSE_MIDDLE:
+      mouse_released(MIDDLE);
+      break;
+    }
+    break;
   }
 }
 
 void Application::keyboard_event(int key, int event, unsigned char mods) {
-  switch (mode) {
-    case RENDER_MODE:
-      if (event == EVENT_PRESS) {
-        switch (key) {
-          case 'e': case 'E':
-            to_preview_mode();
-            break;
-          case 'f': case 'F':
-            to_realtime_mode();
-            break;
-          case 's': case 'S':
-            renderer->save_image();
-            break;
-          case '[': case ']':
-          case '+': case '=':
-          case '-': case '_':
-          case '.': case '>':
-          case ',': case '<':
-          case 'h': case 'H':
-          case 'k': case 'K':
-          case 'l': case 'L':
-          case ';': case '\'':
-            renderer->stop();
-            renderer->key_press(key);
-            renderer->start_raytracing();
-            break;
-          case 'C': 
-            renderer->key_press(key);
-            break;
-          case 'r': case 'R':
-            renderer->stop();
-            renderer->start_raytracing();
-            break;
-          case 'd': case 'D':
-            camera.dump_settings(filename + "_cam_settings.txt");
-            break;
-        }
+  if (event == EVENT_PRESS) {
+    switch (key) {
+    case 'r':
+    case 'R':
+      renderer->stop();
+      renderer->clear();
+      set_up_pathtracer();
+      renderer->start_raytracing();
+      mode = RENDER_MODE;
+      break;
+    case ' ':
+      reset_camera();
+      break;
+    case 'v':
+    case 'V':
+      to_preview_mode();
+      break;
+    case 'f':
+    case 'F':
+      to_realtime_mode();
+      break;
+    case 'q':
+    case 'Q':
+      if (mode != RENDER_MODE) {
+        renderer->move_q = true;
       }
       break;
-    case PREVIEW_MODE:
-      if (event == EVENT_PRESS) {
-        switch(key) {
-          case 'r': case 'R':
-            set_up_pathtracer();
-            renderer->start_raytracing();
-            mode = RENDER_MODE;
-            break;
-          case ' ':
-            reset_camera();
-            break;
-          case 'h': case 'H':
-            show_hud = !show_hud;
-            break;
-          case 'u': case 'U':
-            scene->upsample_selected_mesh();
-            break;
-          case 'd': case 'D':
-            scene->downsample_selected_mesh();
-            break;
-          case 'i': case 'I':
-            // i for isotropic.
-            scene->resample_selected_mesh();
-            break;
-          case 'f': case 'F':
-            scene->flip_selected_edge();
-            break;
-          case 's': case 'S':
-            scene->split_selected_edge();
-            break;
-          case 'c': case 'C':
-            scene->collapse_selected_edge();
-            break;
-          default:
-            break;
-        }
+    case 'e':
+    case 'E':
+      if (mode != RENDER_MODE) {
+        renderer->move_e = true;
       }
       break;
+    case 's':
+    case 'S':
+      if (mode == RENDER_MODE) {
+        renderer->save_image();
+      } else {
+        renderer->move_s = true;
+      }
+      break;
+    case 'w':
+    case 'W':
+      if (mode != RENDER_MODE) {
+        renderer->move_w = true;
+      }
+      break;
+    case 'a':
+    case 'A':
+      if (mode != RENDER_MODE) {
+        renderer->move_a = true;
+      }
+      break;
+    case '[':
+    case ']':
+    case '+':
+    case '=':
+    case '-':
+    case '_':
+    case '.':
+    case '>':
+    case ',':
+    case '<':
+    case 'h':
+    case 'H':
+    case 'k':
+    case 'K':
+    case 'l':
+    case 'L':
+    case ';':
+    case '\'':
+      renderer->stop();
+      renderer->key_press(key);
+      if (mode == RENDER_MODE) {
+        renderer->start_raytracing();
+      } else if (mode == PREVIEW_MODE) {
+        renderer->start_realtime(true);
+      } else if (mode == REALTIME_MODE) {
+        renderer->start_realtime(false);
+      }
+      break;
+    case 'C':
+      renderer->key_press(key);
+      break;
+    case 'd':
+    case 'D':
+      if (mode == RENDER_MODE) {
+        camera.dump_settings(filename + "_cam_settings.txt");
+      } else {
+        renderer->move_d = true;
+      }
+      break;
+    }
+  } else if (event == EVENT_RELEASE) {
+    switch (key) {
+    case 'w':
+    case 'W':
+      renderer->move_w = false;
+      break;
+    case 's':
+    case 'S':
+      renderer->move_s = false;
+      break;
+    case 'a':
+    case 'A':
+      renderer->move_a = false;
+      break;
+    case 'd':
+    case 'D':
+      renderer->move_d = false;
+      break;
+    case 'q':
+    case 'Q':
+      renderer->move_q = false;
+      break;
+    case 'e':
+    case 'E':
+      renderer->move_e = false;
+      break;
+    }
   }
 }
 
 void Application::mouse_pressed(e_mouse_button b) {
   switch (b) {
-    case LEFT:
-      if (mode == PREVIEW_MODE) {
-        if (scene->has_hover()) {
-          scene->confirm_selection();
-        } else {
-          scene->invalidate_selection();
-        }
-      } else if (mode == RENDER_MODE && renderer->render_cell) {
-        renderer->cell_tl = Vector2D(mouseX, screenH - mouseY);
-        renderer->cell_br = renderer->cell_tl;
-      }
-      leftDown = true;
-      break;
-    case RIGHT:
-      rightDown = true;
-      break;
-    case MIDDLE:
-      middleDown = true;
-      break;
+  case LEFT:
+    leftDown = true;
+    break;
+  case RIGHT:
+    rightDown = true;
+    break;
+  case MIDDLE:
+    middleDown = true;
+    break;
   }
 }
 
@@ -547,10 +563,7 @@ void Application::mouse1_dragged(float x, float y) {
   float dx = (x - mouseX);
   float dy = (y - mouseY);
 
-  if (mode == PREVIEW_MODE && scene->has_selection()) {
-    scene->drag_selection(2 * dx / screenW, 2 * -dy / screenH,
-                          get_world_to_3DH());
-  } else {
+  if (mode == PREVIEW_MODE || mode == REALTIME_MODE) {
     camera.rotate_by(-dy * (PI / screenH), -dx * (PI / screenW));
   }
 }
@@ -559,7 +572,8 @@ void Application::mouse1_dragged(float x, float y) {
   When the mouse is dragged with the right button held down, translate.
 */
 void Application::mouse2_dragged(float x, float y) {
-  if (mode == RENDER_MODE) return;
+  if (mode == RENDER_MODE)
+    return;
   float dx = (x - mouseX);
   float dy = (y - mouseY);
 
@@ -568,7 +582,8 @@ void Application::mouse2_dragged(float x, float y) {
 }
 
 void Application::mouse_moved(float x, float y) {
-  if (mode != PREVIEW_MODE) return;
+  if (mode != PREVIEW_MODE)
+    return;
   y = screenH - y; // Because up is down.
   // Converts x from [0, w] to [-1, 1], and similarly for y.
   Vector2D p(x * 2 / screenW - 1, y * 2 / screenH - 1);
@@ -576,32 +591,32 @@ void Application::mouse_moved(float x, float y) {
 }
 
 void Application::to_preview_mode() {
-  if (mode == PREVIEW_MODE) return;
+  cout << "Preview mode" << endl;
   renderer->stop();
   renderer->clear();
+  set_up_pathtracer();
   renderer->start_realtime(true);
   mode = PREVIEW_MODE;
   mouse_moved(mouseX, mouseY);
 }
 void Application::to_realtime_mode() {
-  if (mode == REALTIME_MODE) return;
+  cout << "Realtime mode" << endl;
   renderer->stop();
   renderer->clear();
+  set_up_pathtracer();
   renderer->start_realtime(false);
   mode = REALTIME_MODE;
   mouse_moved(mouseX, mouseY);
 }
 
 void Application::set_up_pathtracer() {
-  if (this->mode != PREVIEW_MODE) return;
   this->renderer->set_camera(&this->camera);
-  SceneObjects::Scene* static_scene = this->scene->get_static_scene();
+  SceneObjects::Scene *static_scene = this->scene->get_static_scene();
   this->renderer->set_scene(static_scene);
   this->gpu_scene.upload(static_scene);
   this->renderer->set_gpu_scene(&this->gpu_scene);
-  
-  renderer->set_frame_size(screenW, screenH);
 
+  renderer->set_frame_size(screenW, screenH);
 }
 
 Matrix4x4 Application::get_world_to_3DH() {
@@ -611,11 +626,10 @@ Matrix4x4 Application::get_world_to_3DH() {
   return P * M;
 }
 
-inline void Application::draw_string(float x, float y,
-  string str, size_t size, const Color& c) {
-  int line_index = textManager.add_line(( x * 2 / screenW) - 1.0,
-                                        (-y * 2 / screenH) + 1.0,
-                                        str, size, c);
+inline void Application::draw_string(float x, float y, string str, size_t size,
+                                     const Color &c) {
+  int line_index = textManager.add_line((x * 2 / screenW) - 1.0,
+                                        (-y * 2 / screenH) + 1.0, str, size, c);
   messages.push_back(line_index);
 }
 
@@ -626,31 +640,30 @@ void Application::draw_coordinates() {
 
   glBegin(GL_LINES);
   glColor4f(1.0f, 0.0f, 0.0f, 0.5f);
-  glVertex3i(0,0,0);
-  glVertex3i(1,0,0);
+  glVertex3i(0, 0, 0);
+  glVertex3i(1, 0, 0);
 
   glColor4f(0.0f, 1.0f, 0.0f, 0.5f);
-  glVertex3i(0,0,0);
-  glVertex3i(0,1,0);
+  glVertex3i(0, 0, 0);
+  glVertex3i(0, 1, 0);
 
   glColor4f(0.0f, 0.0f, 1.0f, 0.5f);
-  glVertex3i(0,0,0);
-  glVertex3i(0,0,1);
+  glVertex3i(0, 0, 0);
+  glVertex3i(0, 0, 1);
 
   glColor4f(0.5f, 0.5f, 0.5f, 0.5f);
   for (int x = 0; x <= 8; ++x) {
     glVertex3i(x - 4, 0, -4);
-    glVertex3i(x - 4, 0,  4);
+    glVertex3i(x - 4, 0, 4);
   }
   for (int z = 0; z <= 8; ++z) {
     glVertex3i(-4, 0, z - 4);
-    glVertex3i( 4, 0, z - 4);
+    glVertex3i(4, 0, z - 4);
   }
   glEnd();
 
   glEnable(GL_LIGHTING);
   glEnable(GL_DEPTH_TEST);
-
 }
 
 void Application::draw_hud() {
@@ -660,7 +673,7 @@ void Application::draw_hud() {
   const size_t size = 16;
   const float x0 = use_hdpi ? screenW - 300 * 2 : screenW - 300;
   const float y0 = use_hdpi ? 128 : 64;
-  const int inc  = use_hdpi ? 48  : 24;
+  const int inc = use_hdpi ? 48 : 24;
   float y = y0 + inc - size;
 
   // No selection --> no messages.
@@ -669,14 +682,14 @@ void Application::draw_hud() {
     y += inc;
   } else {
     GLScene::SelectionInfo *selectionInfo = scene->get_selection_info();
-    for (const string& s : selectionInfo->info) {
+    for (const string &s : selectionInfo->info) {
       size_t split = s.find_first_of(":");
       if (split != string::npos) {
         split++;
-        string s1 = s.substr(0,split);
+        string s1 = s.substr(0, split);
         string s2 = s.substr(split);
         draw_string(x0, y, s1, size, text_color);
-        draw_string(x0 + (use_hdpi ? 150 : 75 ), y, s2, size, text_color);
+        draw_string(x0 + (use_hdpi ? 150 : 75), y, s2, size, text_color);
       } else {
         draw_string(x0, y, s, size, text_color);
       }

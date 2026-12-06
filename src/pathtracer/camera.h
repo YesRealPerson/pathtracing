@@ -96,6 +96,9 @@ class Camera {
   double lensRadius;
   double focalDistance;
 
+  float speed = .1f;
+  void speed_up(){speed *= 2.f;};
+  void speed_down(){speed /= 2.f;};
  private:
   // Computes pos, screenXDir, screenYDir from target, r, phi, theta.
   void compute_position();

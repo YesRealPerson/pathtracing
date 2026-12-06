@@ -190,6 +190,14 @@ bool RaytracedRenderer::has_valid_configuration() {
  * the BVH visualization with OpenGL.
  */
 void RaytracedRenderer::update_screen() {
+  if ((state == REALTIME || state == REALTIME_D) && camera) {
+    float dx = (move_d ? 1.f : 0.f) - (move_a ? 1.f : 0.f);
+    float dy = (move_e ? 1.f : 0.f) - (move_q ? 1.f : 0.f);
+    float dz = (move_w ? 1.f : 0.f) - (move_s ? 1.f : 0.f);
+    if (dx != 0.f || dy != 0.f || dz != 0.f) {
+      camera->move_by(dx, dy, dz);
+    }
+  }
   switch (state) {
     case INIT:
     case READY:
@@ -211,9 +219,17 @@ void RaytracedRenderer::update_screen() {
       break;
     case REALTIME:
       realtime();
+      glDrawPixels(frameBuffer.w, frameBuffer.h, GL_RGBA,
+                   GL_UNSIGNED_BYTE, &frameBuffer.data[0]);
+      if (render_cell)
+        visualize_cell();
       break;
     case REALTIME_D:
       preview();
+      glDrawPixels(frameBuffer.w, frameBuffer.h, GL_RGBA,
+                   GL_UNSIGNED_BYTE, &frameBuffer.data[0]);
+      if (render_cell)
+        visualize_cell();
       break;
   }
 }
@@ -233,6 +249,8 @@ void RaytracedRenderer::stop() {
       state = READY;
       break;
     case RENDERING:
+    case REALTIME:
+    case REALTIME_D:
       continueRaytracing = false;
     case DONE:
       if (gpu_thread.joinable()) gpu_thread.join();
@@ -262,6 +280,7 @@ void RaytracedRenderer::clear() {
  * If the pathtracer is in READY, transition to VISUALIZE.
  */
 void RaytracedRenderer::start_visualizing() {
+  continueRaytracing = true;
   if (state != READY) {
     return;
   }
@@ -269,9 +288,13 @@ void RaytracedRenderer::start_visualizing() {
 }
 
 void RaytracedRenderer::start_realtime(bool debug) {
-  if (state != READY) return;
-  if (!debug) state = REALTIME;
-  else state = REALTIME_D;
+  continueRaytracing = true;
+  if (state != READY) {
+    cout  << state << endl;
+    return;
+  }
+  if (debug) state = REALTIME_D;
+  else state = REALTIME;
 }
 
 /**
