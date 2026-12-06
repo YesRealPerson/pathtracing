@@ -44,6 +44,8 @@ Application::Application(AppConfig config, bool gl) {
   renderer->set_denoise(config.pathtracer_denoise);
   renderer->set_upscale(config.pathtracer_upscale);
   renderer->set_sky(config.pathtracer_sky);
+  renderer->set_fog(config.pathtracer_fog_density, Vector3D(config.pathtracer_fog_albedo),
+                    config.pathtracer_fog_g);
   filename = config.pathtracer_filename;
 }
 
@@ -544,6 +546,12 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
       case 'U': // 2x upscaling (render at half size) on / off
         renderer->toggle_upscale();
         break;
+      case 'Y': // fog on / off
+      case '1': case '2': // fog density
+      case '3': case '4': // fog albedo
+      case '5': case '6': // fog anisotropy
+        renderer->key_press(key);
+        break;
       case ' ':
         reset_camera();
         renderer->live_camera_moved();
@@ -590,6 +598,10 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
           case 'k': case 'K':
           case 'l': case 'L':
           case ';': case '\'':
+          case 'y': case 'Y': // fog on / off
+          case '1': case '2': // fog density
+          case '3': case '4': // fog albedo
+          case '5': case '6': // fog anisotropy
             if (render_held) { // stopped with P: just change the value
               renderer->key_press(key);
               break;
@@ -597,6 +609,9 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
             renderer->stop();
             renderer->key_press(key);
             renderer->start_raytracing();
+            break;
+          case 'g': case 'G': // denoiser on / off: no re-render needed
+            renderer->toggle_denoise();
             break;
           case 'p': case 'P': // stop the render, keep the image so far
             renderer->stop_render();
@@ -693,6 +708,10 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
           case '-': case '_':
           case '.': case '>':
           case ',': case '<':
+          case 'y': case 'Y': // fog on / off, for the next render
+          case '1': case '2': // fog density, for the next render
+          case '3': case '4': // fog albedo, for the next render
+          case '5': case '6': // fog anisotropy, for the next render
             renderer->key_press(key);
             break;
           case 'k': case 'K': // lens radius / focal distance show in the preview
@@ -887,7 +906,7 @@ void Application::draw_render_info() {
   const float k = use_hdpi ? 2.f : 1.f; // screenW / screenH are in framebuffer pixels
   const size_t size = 16;
   const float line = 22 * k, pad = 10 * k, margin = 12 * k;
-  const float lw = 380 * k, rw = 330 * k; // panel widths
+  const float lw = 420 * k, rw = 330 * k; // panel widths
   char buf[160];
 
   // -- Left: render settings
@@ -912,6 +931,12 @@ void Application::draw_render_info() {
            info.area_samples == 1 ? "" : "s");
   left.push_back(buf);
   snprintf(buf, sizeof(buf), "Bounces   %d", info.max_depth);
+  left.push_back(buf);
+  if (info.fog > 0.f)
+    snprintf(buf, sizeof(buf), "Fog       density %.3g, albedo %.2g, g %.2g", info.fog,
+             info.fog_albedo, info.fog_g);
+  else
+    snprintf(buf, sizeof(buf), "Fog       off  (Y; 1-6 adjust)");
   left.push_back(buf);
   if (render_held && !info.rendering)
     left.push_back("Stopped: keys change settings, R renders");

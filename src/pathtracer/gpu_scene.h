@@ -177,6 +177,14 @@ typedef struct GPUSceneView {
 
   // Constant sky radiance seen by rays that leave the scene (-K). 0 = black.
   Vector3D sky;
+
+  // Homogeneous fog (-F), filling the box [fog_min, fog_max] (the scene's
+  // bounding box). Bounded so the sun and the sky still get in: in fog that
+  // fills all space, nothing at infinite distance would reach the scene.
+  float fog_sigma_t;   // extinction per world unit; 0 = no fog
+  Vector3D fog_albedo; // scattering / extinction, per channel
+  float fog_g;         // Henyey-Greenstein anisotropy (-1 back, 0 even, 1 forward)
+  Vector3D fog_min, fog_max;
 } GPUSceneView_t;
 
 struct GPUScene {
@@ -193,6 +201,14 @@ struct GPUScene {
   int debug_shading = 0;         // see GPUSceneView::debug_shading
   float clamp_max = 0.f;         // see GPUSceneView::clamp_max
   Vector3D sky = Vector3D(0.f);  // see GPUSceneView::sky
+  // Fog density (-F): the fog's optical thickness across the scene's
+  // bounding box diagonal, so the same value looks alike in any scene
+  // (1: about 63% of light crossing the whole scene is lost). 0 = no fog.
+  float fog_density = 0.f;              // see GPUSceneView::fog_*
+  Vector3D fog_albedo = Vector3D(1.f);
+  float fog_g = 0.f;
+  // Bounding box of the uploaded primitives (set by upload)
+  Vector3D bbox_min = Vector3D(0.f), bbox_max = Vector3D(0.f);
 
   GPUBSDF* bsdfs = nullptr; // indexed by GPUPrimitive::bsdf_id
   size_t num_bsdfs = 0;
@@ -261,6 +277,12 @@ struct GPUScene {
     v.debug_shading = debug_shading;
     v.clamp_max = clamp_max;
     v.sky = sky;
+    const float diag = (bbox_max - bbox_min).norm();
+    v.fog_sigma_t = (fog_density > 0.f && diag > 0.f) ? fog_density / diag : 0.f;
+    v.fog_albedo = fog_albedo;
+    v.fog_g = fog_g;
+    v.fog_min = bbox_min;
+    v.fog_max = bbox_max;
     return v;
   }
 

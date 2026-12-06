@@ -609,32 +609,89 @@ namespace CGL
     return Vector3D(dot(w, o2w[0]), dot(w, o2w[1]), dot(w, o2w[2]));
   }
 
-  template <class Tracer>
-  __device__ inline Vector3D bounce(const GPUSceneView &scene, const Tracer &tracer,
-                                    curandStatePhilox4_32_10_t *rng,
-                                    GPURay r, GPUIntersect hit, const GPUShade &shade,
-                                    const Matrix3x3 &o2w, const Vector3D &wo_local)
+  // ---- Homogeneous fog (-F) (UNREVIEWED CLAUDE CODE) ----------------------------------------------
+  // The fog fills the box [scene.fog_min, scene.fog_max] with constant
+  // extinction sigma_t and per-channel albedo (sigma_s / sigma_t).
+
+  // Clips the segment o + t d, t in [tmin, tmax], to the fog box. Returns
+  // false if it misses the box or there is no fog.
+  __device__ inline bool fog_span(const GPUSceneView &scene, const Vector3D &o, const Vector3D &d,
+                                  float tmin, float tmax, float *t0, float *t1)
   {
-    // hit is garaunteed to be properly filled; the BSDF is evaluated per
-    // light direction (microfacet lobes depend on it)
+    if (!(scene.fog_sigma_t > 0.f))
+      return false;
+    float a = tmin, b = tmax;
+    const float oo[3] = {o.x, o.y, o.z}, dd[3] = {d.x, d.y, d.z};
+    const float lo[3] = {scene.fog_min.x, scene.fog_min.y, scene.fog_min.z};
+    const float hi[3] = {scene.fog_max.x, scene.fog_max.y, scene.fog_max.z};
+    for (int i = 0; i < 3; i++)
+    {
+      const float inv = 1.f / dd[i]; // +-inf for an axis-parallel ray: fine
+      float ta = (lo[i] - oo[i]) * inv, tb = (hi[i] - oo[i]) * inv;
+      if (ta > tb) { const float tmp = ta; ta = tb; tb = tmp; }
+      a = fmaxf(a, ta); // fmaxf drops the NaN of 0 * inf (origin on a slab plane)
+      b = fminf(b, tb);
+    }
+    *t0 = a;
+    *t1 = b;
+    return a < b;
+  }
+
+  // Fraction of light that crosses the fog between o and o + dist * d
+  __device__ inline float fog_transmittance(const GPUSceneView &scene, const Vector3D &o,
+                                            const Vector3D &d, float dist)
+  {
+    float t0, t1;
+    if (!fog_span(scene, o, d, 0.f, dist, &t0, &t1))
+      return 1.f;
+    return expf(-scene.fog_sigma_t * (t1 - t0));
+  }
+
+  // Henyey-Greenstein phase function. cos_t is the cosine between the
+  // incoming ray's direction and the new direction (g > 0: mostly forward).
+  __device__ inline float hg_phase(float g, float cos_t)
+  {
+    const float denom = 1.f + g * g - 2.f * g * cos_t;
+    return (1.f - g * g) / (4.f * PI_F * denom * sqrtf(fmaxf(denom, 1e-12f)));
+  }
+
+  // Samples a new direction around d (unit) in proportion to hg_phase, so the
+  // path weight phase / pdf is exactly 1.
+  __device__ inline Vector3D hg_sample(float g, const Vector3D &d, curandStatePhilox4_32_10_t *rng)
+  {
+    const float u1 = curand_uniform(rng), u2 = curand_uniform(rng);
+    float cos_t;
+    if (fabsf(g) < 1e-3f)
+      cos_t = 1.f - 2.f * u1;
+    else
+    {
+      const float sq = (1.f - g * g) / (1.f + g - 2.f * g * u1);
+      cos_t = (1.f + g * g - sq * sq) / (2.f * g);
+    }
+    cos_t = fminf(fmaxf(cos_t, -1.f), 1.f);
+    const float sin_t = sqrtf(fmaxf(0.f, 1.f - cos_t * cos_t));
+    float s, c;
+    sincosf(2.f * PI_F * u2, &s, &c);
+    Matrix3x3 f;
+    gpu_make_coord_space(f, d);
+    return f * Vector3D(sin_t * c, sin_t * s, cos_t);
+  }
+
+  // Direct light at point p, one shadow ray per light sample. o is where the
+  // shadow rays start (p nudged off a surface, or p itself in fog).
+  // eval(wi) gives the unshadowed scattering factor toward unit direction wi
+  // (BSDF * cosine on a surface, the phase function in fog), or 0 where light
+  // from wi can't arrive. Light lost to fog along the shadow ray is included.
+  template <class Tracer, class Eval>
+  __device__ inline Vector3D sample_lights(const GPUSceneView &scene, const Tracer &tracer,
+                                           curandStatePhilox4_32_10_t *rng,
+                                           const Vector3D &p, const Vector3D &o,
+                                           const Eval &eval)
+  {
     Vector3D L_out(0.f);
     if (scene.num_lights == 0)
       return L_out;
-    const Vector3D hit_p = r.o + r.d * hit.t;
-    const Vector3D o = offset_ray(hit_p, hit.ng);
-    // One shadow ray per light sample, however many lights there are, chosen
-    // by resampled importance sampling (RIS, Talbot et al. 2005):
-    //   1. draw RIS_CANDIDATES lights by pick_pmf (power-weighted, see
-    //      build_light_pick_table in gpu_scene.cu), each with a point on it;
-    //   2. weigh each candidate by its unshadowed contribution here
-    //      (falloff, spot cone, BSDF and cosine included) over its pdf;
-    //   3. keep one in proportion to that weight (streaming, no arrays) and
-    //      trace its shadow ray.
-    // Estimator: contribution(y) * V(y) / phat(y) * (sum of weights) / M,
-    // unbiased because phat > 0 wherever the unshadowed contribution is.
-    // Candidates cost no ray traversal, so drawing many is cheap; the pick
-    // table alone can't know which lights reach this point (Dominion has 281
-    // spread over the level), the candidates' own contributions do.
+    const Vector3D hit_p = p;
     const int RIS_CANDIDATES = min(32, scene.num_lights);
     for (int s = 0; s < scene.ns_area_light; s++)
     {
@@ -658,12 +715,14 @@ namespace CGL
         Vector3D wi;
         float dist, pdf;
         const Vector3D L = sample_L(light, rng, hit_p, &wi, &dist, &pdf);
-        // light is behind the surface (geometric check stops light leaking
-        // through thin double-sided walls; shading check for the cosine)
-        const float theta = dot(hit.n, wi);
-        if (theta <= 0.f || dot(hit.ng, wi) <= 0.f || !(pdf > 0.f))
+        if (!(pdf > 0.f))
           continue;
-        const Vector3D c = bsdf_f(shade, wo_local, to_local(o2w, wi)) * L * theta;
+        const Vector3D e = eval(wi);
+        if (e.x <= 0.f && e.y <= 0.f && e.z <= 0.f)
+          continue;
+        // fog dimming is part of the target, so lights hidden deep in fog
+        // are picked less often
+        const Vector3D c = e * L * fog_transmittance(scene, hit_p, wi, dist);
         const float phat = 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z;
         if (!(phat > 0.f))
           continue;
@@ -690,6 +749,28 @@ namespace CGL
     }
     L_out = L_out / (float)scene.ns_area_light;
     return L_out;
+  }
+
+  // Direct light at a surface hit
+  template <class Tracer>
+  __device__ inline Vector3D bounce(const GPUSceneView &scene, const Tracer &tracer,
+                                    curandStatePhilox4_32_10_t *rng,
+                                    GPURay r, GPUIntersect hit, const GPUShade &shade,
+                                    const Matrix3x3 &o2w, const Vector3D &wo_local)
+  {
+    // hit is garaunteed to be properly filled; the BSDF is evaluated per
+    // light direction (microfacet lobes depend on it)
+    const Vector3D hit_p = r.o + r.d * hit.t;
+    return sample_lights(scene, tracer, rng, hit_p, offset_ray(hit_p, hit.ng),
+                         [&](const Vector3D &wi) -> Vector3D {
+                           // light is behind the surface (geometric check stops
+                           // light leaking through thin double-sided walls;
+                           // shading check for the cosine)
+                           const float theta = dot(hit.n, wi);
+                           if (theta <= 0.f || dot(hit.ng, wi) <= 0.f)
+                             return Vector3D(0.f);
+                           return bsdf_f(shade, wo_local, to_local(o2w, wi)) * theta;
+                         });
   }
 
   // One camera sample for pixel (x, y), traced through up to max_ray_depth
@@ -724,9 +805,60 @@ namespace CGL
     // sampled there, so emitters reached by this ray must count.
     bool after_delta = false;
 
+    // Fog is skipped in the debug views
+    const bool fog = scene.fog_sigma_t > 0.f && !scene.debug_shading && !scene.debug_albedo;
+
     while (depth > 0)
     {
-      if (!tracer.closest(r, hit))
+      const bool found = tracer.closest(r, hit);
+
+      // Fog (UNREVIEWED CLAUDE CODE): pick how far the ray gets before it scatters (exponential with
+      // rate sigma_t, i.e. in proportion to the transmittance). If that is
+      // before the surface, the path scatters in the fog; otherwise it goes on
+      // to the surface (or the sky). The chance of getting there is the
+      // transmittance itself, so that branch needs no extra weight.
+      float f0, f1;
+      if (fog && fog_span(scene, r.o, r.d, r.min_t, found ? hit.t : r.max_t, &f0, &f1))
+      {
+        const float ts = f0 - logf(curand_uniform(rng)) / scene.fog_sigma_t; // u in (0, 1]
+        if (ts < f1)
+        {
+          const Vector3D p = r.o + r.d * ts;
+          if (depth == scene.max_ray_depth)
+          {
+            // Denoiser guides: fog has no surface; its albedo and a normal
+            // facing the camera keep it from being treated as sky
+            if (first_albedo) *first_albedo = scene.fog_albedo;
+            if (first_normal) *first_normal = -r.d;
+            if (first_pos) *first_pos = p;
+          }
+          // scattering / extinction: the fraction not absorbed
+          fr = fr * scene.fog_albedo;
+          // Russian roulette, as for surfaces
+          if (depth < scene.max_ray_depth - 1)
+          {
+            const float survive = fminf(fmaxf(fr.x, fmaxf(fr.y, fr.z)), 0.95f);
+            if (survive <= 0.f || curand_uniform(rng) > survive)
+              break;
+            fr = fr / survive;
+          }
+          const Vector3D d_in = r.d;
+          const float g = scene.fog_g;
+          L_out += fr * sample_lights(scene, tracer, rng, p, p,
+                                      [&](const Vector3D &wi) -> Vector3D {
+                                        return Vector3D(hg_phase(g, dot(d_in, wi)));
+                                      });
+          // Continue in a phase-sampled direction (weight phase / pdf = 1).
+          // Lights were sampled here, so emitters hit next count only if
+          // they light the scene (as after a diffuse bounce).
+          r = make_gpu_ray(p, hg_sample(g, d_in, rng), 0.f, INF_F);
+          after_delta = false;
+          depth--;
+          continue;
+        }
+      }
+
+      if (!found)
       {
         if (scene.debug_shading) // PathTracer::debug_shading: ray direction
         {

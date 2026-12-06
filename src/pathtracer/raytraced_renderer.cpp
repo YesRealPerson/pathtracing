@@ -362,6 +362,9 @@ void RaytracedRenderer::sync_gpu_settings() {
   }
   gpu_scene->clamp_max = 0.f; // unbiased for full renders; live_frame sets its own
   gpu_scene->sky = sky;
+  gpu_scene->fog_density = fog_on ? fog_density : 0.f;
+  gpu_scene->fog_albedo = fog_albedo;
+  gpu_scene->fog_g = fog_g;
 }
 
 // ---------------------------------------------------------------------------
@@ -451,6 +454,33 @@ void RaytracedRenderer::toggle_denoise() {
   live_dn_reset = true; // the history (if any) is from before it was turned off
   fprintf(stdout, "\n[PathTracer] Denoiser %s\n", denoise ? "on" : "off");
   fflush(stdout);
+  // A render in progress picks the flag up at its next display update (and
+  // uses it for the final image); a finished one is re-read here
+  if (state == DONE)
+    show_finished_gpu_image();
+}
+
+// The accumulated samples of the last GPU render are still on the GPU after
+// it finishes (or is stopped with P), so a finished image can be read back
+// again, denoised or not, without re-rendering. sampleBuffer gets the result,
+// so S saves it and the exposure / tone keys work on it as usual.
+void RaytracedRenderer::show_finished_gpu_image() {
+  if (!optix || !gpu_buffers.d_out)
+    return;
+  const int w = (int)frameBuffer.w, h = (int)frameBuffer.h;
+  if (gpu_buffers.w != w || gpu_buffers.h != h) {
+    // Live mode's last image, traced at half size and upscaled: the
+    // un-upscaled samples can't be shown at full size
+    fprintf(stdout, "[PathTracer] This image came from live mode's 2x upscaling; "
+                    "press R to re-render at full size to compare.\n");
+    fflush(stdout);
+    return;
+  }
+  if (denoise)
+    optix_denoise(optix, gpu_buffers, pt->sampleBuffer.data.data());
+  else
+    render_readback(gpu_buffers, pt->sampleBuffer.data.data());
+  pt->write_to_framebuffer(frameBuffer, 0, 0, frameBuffer.w, frameBuffer.h);
 }
 
 void RaytracedRenderer::toggle_live_clamp() {
@@ -474,6 +504,68 @@ void RaytracedRenderer::toggle_upscale() {
   fprintf(stdout, "\n[Live] 2x upscaling %s%s\n", upscale ? "on" : "off",
           upscale && !denoise ? " (needs the denoiser: press G)" : "");
   fflush(stdout);
+}
+
+// Turns fog on with the -F settings, or a default that shows light shafts
+// when -F wasn't given
+void RaytracedRenderer::fog_turn_on() {
+  fog_on = true;
+  if (fog_density <= 0.f) {
+    fog_density = 1.f;
+    fog_albedo = Vector3D(0.9f);
+    fog_g = 0.6f;
+  }
+}
+
+// Copies the fog settings to the GPU scene and reports them. Live mode
+// doesn't re-sync settings every frame, so the GPU copy is set here.
+void RaytracedRenderer::fog_changed() {
+  if (gpu_scene) {
+    gpu_scene->fog_density = fog_on ? fog_density : 0.f;
+    gpu_scene->fog_albedo = fog_albedo;
+    gpu_scene->fog_g = fog_g;
+  }
+  live_reset = true; // the accumulated samples were taken with the old setting
+  if (fog_on)
+    fprintf(stdout, "\n[PathTracer] Fog on (density %g, albedo %g, g %g)\n", fog_density,
+            fog_albedo.x, fog_g);
+  else
+    fprintf(stdout, "\n[PathTracer] Fog off\n");
+  fflush(stdout);
+}
+
+void RaytracedRenderer::toggle_fog() {
+  if (fog_on && fog_density > 0.f)
+    fog_on = false;
+  else
+    fog_turn_on();
+  fog_changed();
+}
+
+void RaytracedRenderer::adjust_fog_density(float factor) {
+  if (!(fog_on && fog_density > 0.f))
+    fog_turn_on(); // first press turns the fog on at its current density
+  else
+    fog_density = std::min(std::max(fog_density * factor, 0.01f), 100.f);
+  fog_changed();
+}
+
+void RaytracedRenderer::adjust_fog_g(float delta) {
+  if (!(fog_on && fog_density > 0.f))
+    fog_turn_on();
+  // -F allows +-0.99; the keys stop at +-0.9 (one step short of that range
+  // rounding to 1, where Henyey-Greenstein degenerates into a single direction)
+  const float g = std::min(std::max(fog_g + delta, -0.9f), 0.9f);
+  fog_g = std::round(g * 100.f) / 100.f;
+  fog_changed();
+}
+
+void RaytracedRenderer::adjust_fog_albedo(float delta) {
+  if (!(fog_on && fog_density > 0.f))
+    fog_turn_on();
+  const float a = std::min(std::max(fog_albedo.x + delta, 0.f), 1.f);
+  fog_albedo = Vector3D(std::round(a * 100.f) / 100.f); // no 0.8999999 drift
+  fog_changed();
 }
 
 void RaytracedRenderer::live_frame() {
@@ -594,6 +686,9 @@ RaytracedRenderer::RenderInfo RaytracedRenderer::render_info() const {
   r.upscale_active = r.live && !r.preview && upscale && denoise;
   r.trace_w = r.upscale_active ? (r.out_w + 1) / 2 : r.out_w;
   r.trace_h = r.upscale_active ? (r.out_h + 1) / 2 : r.out_h;
+  r.fog = fog_on ? fog_density : 0.f;
+  r.fog_albedo = fog_albedo.x;
+  r.fog_g = fog_g;
   r.fps = fps_value;
   r.ms_per_spp = r.live ? live_ms_per_spp : 0.0;
   return r;
@@ -982,6 +1077,19 @@ void RaytracedRenderer::key_press(int key) {
       live_show = true; // re-tone-map on the GPU next frame
     break;
   }
+
+  case 'y': case 'Y':
+    toggle_fog();
+    break;
+  case '1': case '2': // fog density /1.25, *1.25
+    adjust_fog_density(key == '1' ? 1.f / 1.25f : 1.25f);
+    break;
+  case '3': case '4': // fog albedo -0.05, +0.05
+    adjust_fog_albedo(key == '3' ? -0.05f : 0.05f);
+    break;
+  case '5': case '6': // fog anisotropy g -0.1, +0.1
+    adjust_fog_g(key == '5' ? -0.1f : 0.1f);
+    break;
 
   case 'a': case 'A':
     show_rays = !show_rays;

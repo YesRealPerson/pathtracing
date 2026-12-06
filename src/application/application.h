@@ -95,6 +95,9 @@ struct AppConfig {
   bool pathtracer_denoise = false;     ///< -D: OptiX AI denoiser on the result
   bool pathtracer_upscale = false;     ///< -U: live mode 2x upscaling (with the denoiser)
   Vector3D pathtracer_sky = Vector3D(0.0); ///< -K: constant sky radiance (GPU)
+  float pathtracer_fog_density = 0.0f;     ///< -F: fog density (0 = off, GPU)
+  float pathtracer_fog_albedo = 0.9f;      ///< -F: fog scattering albedo
+  float pathtracer_fog_g = 0.0f;           ///< -F: fog anisotropy
 };
 
 class Application : public Renderer {

@@ -163,6 +163,32 @@ namespace CGL
       GPUprims.push_back(gp);
     }
 
+    // Scene bounding box (the fog volume, see GPUSceneView::fog_min)
+    {
+      Vector3D lo(INF_F), hi(-INF_F);
+      auto grow = [&](const Vector3D &q) {
+        lo = Vector3D(fminf(lo.x, q.x), fminf(lo.y, q.y), fminf(lo.z, q.z));
+        hi = Vector3D(fmaxf(hi.x, q.x), fmaxf(hi.y, q.y), fmaxf(hi.z, q.z));
+      };
+      for (const GPUPrimitive_t &gp : GPUprims)
+      {
+        if (gp.type == GPU_PRIM_SPHERE)
+        {
+          const Vector3D r(gp.b.x);
+          grow(gp.a - r);
+          grow(gp.a + r);
+        }
+        else
+        {
+          grow(gp.a);
+          grow(gp.b);
+          grow(gp.c);
+        }
+      }
+      this->bbox_min = lo;
+      this->bbox_max = hi;
+    }
+
     upload_array(&this->primitives, GPUprims);
     this->num_primitives = GPUprims.size();
     upload_array(&this->bsdfs, GPUbsdfs);

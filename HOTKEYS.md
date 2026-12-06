@@ -37,6 +37,8 @@ gone with the OpenGL view it lived in.
 | `I` | Toggle the info panels |
 | `[` `]`, `+` `-`, `.` `,` | Samples, light samples, bounces for the next render (shown in the info panel) |
 | `K` / `L`, `;` / `'` | Lens radius, focal distance (shown in the preview) |
+| `Y` | Fog on / off for the next render (the preview doesn't show it) |
+| `1` / `2`, `3` / `4`, `5` / `6` | Fog density ÷1.25 / ×1.25, albedo −0.05 / +0.05, g −0.1 / +0.1, for the next render |
 
 ## Render mode
 
@@ -52,8 +54,13 @@ start again. Display settings apply right away, without re-rendering.
 | `K` / `L` | Lens radius −0.05 / +0.05 | re-render |
 | `9` / `0` | Field of view −5° / +5° (vertical; zoom in / out) | re-render |
 | `;` / `'` | Focal distance −0.1 / +0.1 | re-render |
+| `Y` | Toggle fog (`-F` settings; without `-F`, density 1, albedo 0.9, g 0.6) | re-render |
+| `1` / `2` | Fog density ÷1.25 / ×1.25 (turns fog on if off) | re-render |
+| `3` / `4` | Fog albedo −0.05 / +0.05 (turns fog on if off) | re-render |
+| `5` / `6` | Fog g (anisotropy) −0.1 / +0.1, between −0.9 and 0.9; higher = more forward scattering, stronger light shafts (turns fog on if off) | re-render |
 | `X` / `Z` | Exposure +½ stop / −½ stop | display only |
 | `T` | Toggle filmic (ACES) tone curve | display only |
+| `G` | Toggle the denoiser. A finished (or `P`-stopped) render is re-shown from its samples; a render in progress switches at its next display update | display only |
 | `N` / `M` | Highlights: compress more / less (white point ÷2 / ×2; first `N` turns it on at 16, `M` past 64 turns it off) | display only |
 | `R` | Re-render | |
 | `P` | Stop the render, keeping the image so far. Until `R`, the keys above only change the settings (shown in the info panel) instead of re-rendering on every press | |
@@ -92,6 +99,7 @@ camera is still, up to `-s` samples per pixel, and restarts whenever it moves.
 | `C` | Toggle firefly clamp: caps each sample at 8× the exposure's white (on by default) |
 | `V` | Toggle fixed random sequence: same random numbers after every move, so noise doesn't flicker (on by default) |
 | `U` | Toggle 2x upscaling: trace at half the window size and let the denoiser upscale it (DLSS-style; only while the denoiser is on; off by default, `-U` turns it on) |
+| `Y`, `1` – `6` | Toggle fog, density, albedo, g (same as Render mode) |
 | `X` / `Z`, `T`, `N` / `M` | Exposure, filmic, highlights (same as Render mode) |
 | `R` | Full-quality render from the current view |
 | `F` | Leave live mode, keeping the last image (then `S` saves it) |
@@ -127,6 +135,7 @@ or `.gltf`.
 | `-C` | keep glTF textures uncompressed (RGBA8). By default they are block-compressed to BC1 (opaque) / BC3 (with alpha) at load time: 8x / 4x less GPU memory, no visible difference |
 | `-M <size>` | downscale glTF normal / metallic-roughness maps (halving) until neither side exceeds `size` px, to save GPU memory. E.g. the 0.75 Morningstar bake needs this to fit in 32 GB |
 | `-K <r> <g> <b>` | constant sky radiance for rays that leave the scene (GPU; default black). Sponza: `-K 0.20 0.26 0.36` |
+| `-F <density> <albedo> <g>` | homogeneous fog filling the scene's bounding box (GPU). `density`: optical thickness across the box diagonal (0 = off; 1 loses ~63% of light crossing the whole scene); `albedo`: fraction scattered rather than absorbed (0–1); `g`: Henyey–Greenstein anisotropy (−1..1, > 0 forward, brightens light shafts). Sponza: `-F 1.0 0.9 0.6` |
 | `-x <stops>` | exposure (image scaled by 2^x, default 0) |
 | `-T` | filmic (ACES) tone curve instead of clipping |
 | `-W <white>` | highlight compression white point (e.g. 4; 0 = off) |

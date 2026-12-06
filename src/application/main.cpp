@@ -9,6 +9,7 @@ typedef uint32_t gid_t;
 #include "util/image.h"
 typedef uint32_t gid_t;
 
+#include <algorithm>
 #include <iostream>
 #ifdef _WIN32
 #include "util/win32/getopt.h"
@@ -46,6 +47,12 @@ void usage(const char *binaryName) {
          "                   most SIZE px per side (halving; saves GPU memory)\n");
   printf("  -K  <R> <G> <B>  Constant sky radiance for rays that leave the scene\n"
          "                   (GPU; default 0 0 0 = black)\n");
+  printf("  -F  <DENSITY> <ALBEDO> <G>\n"
+         "                   Fog filling the scene's bounding box (GPU; Y toggles).\n"
+         "                   DENSITY: optical thickness across the box diagonal\n"
+         "                   (0 = off; try 0.5-3). ALBEDO: fraction scattered, not\n"
+         "                   absorbed (0-1, e.g. 0.9). G: anisotropy (-1..1; 0.6 =\n"
+         "                   forward scattering, for visible light shafts)\n");
   printf("  -W  <WHITE>      Highlight compression: brightness WHITE (after\n"
          "                   exposure) maps to white, hue kept. 0 = off\n");
   printf("  -f  <FILENAME>   Image (.png) file to save output to in windowless "
@@ -140,7 +147,7 @@ int main(int argc, char **argv) {
       config.pathtracer_accumulate_bounces = settings.pathtracer_accumulate_bounces;
     }
   } else {
-    while ((opt = getopt(argc, argv, "s:l:t:m:o:e:h:H:f:r:c:b:d:a:p:x:TW:DK:UCM:")) !=
+    while ((opt = getopt(argc, argv, "s:l:t:m:o:e:h:H:f:r:c:b:d:a:p:x:TW:DK:UCM:F:")) !=
            -1) { // for each option...
       switch (opt) {
       case 'D':
@@ -162,6 +169,18 @@ int main(int argc, char **argv) {
         }
         config.pathtracer_sky = Vector3D(atof(argv[optind - 1]), atof(argv[optind]),
                                          atof(argv[optind + 1]));
+        optind += 2;
+        break;
+      case 'F': // -F <density> <albedo> <g>: homogeneous fog
+        if (optind + 1 >= argc) {
+          usage(argv[0]);
+          return 1;
+        }
+        config.pathtracer_fog_density = std::max(0.f, (float)atof(argv[optind - 1]));
+        config.pathtracer_fog_albedo =
+            std::min(std::max((float)atof(argv[optind]), 0.f), 1.f);
+        config.pathtracer_fog_g =
+            std::min(std::max((float)atof(argv[optind + 1]), -0.99f), 0.99f);
         optind += 2;
         break;
       case 'x':
