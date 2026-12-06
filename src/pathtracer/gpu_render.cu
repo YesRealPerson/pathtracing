@@ -147,7 +147,7 @@ namespace CGL
     }
   }
 
-  __device__ Vector3D bsdf_sample_f(GPUBSDF bsdf, const Vector3D &wo,
+  __device__ inline Vector3D bsdf_sample_f(GPUBSDF bsdf, const Vector3D &wo,
                                     curandStatePhilox4_32_10_t *rng,
                                     Vector3D *wi, float *pdf)
   {
@@ -235,7 +235,7 @@ namespace CGL
   }
 
   // See bsdf.cpp make_coord_space
-  __device__ void gpu_make_coord_space(Matrix3x3 &o2w, const Vector3D n)
+  __device__ inline void gpu_make_coord_space(Matrix3x3 &o2w, const Vector3D n)
   {
     Vector3D z = Vector3D(n.x, n.y, n.z);
     Vector3D h = z;
@@ -257,7 +257,7 @@ namespace CGL
     o2w[2] = z;
   }
   // Returns luminance at this point in the scene
-  __device__ Vector3D bounce(GPUSceneView scene, curandStatePhilox4_32_10_t *rng,
+  __device__ inline Vector3D bounce(GPUSceneView scene, curandStatePhilox4_32_10_t *rng,
                              GPURay r, GPUIntersect hit)
   {
     // hit is garaunteed to be properly filled

@@ -140,6 +140,9 @@ void Application::update_style() {
 void Application::render() {
   update_gl_camera();
   renderer->update_screen();
+  if (show_hud) {
+    draw_hud();
+  }
 
   debugger->render();
 }
@@ -468,6 +471,10 @@ void Application::keyboard_event(int key, int event, unsigned char mods) {
     case 'C':
       renderer->key_press(key);
       break;
+    case 'i':
+    case 'I':
+      show_hud = !show_hud;
+      break;
     case 'd':
     case 'D':
       if (mode == RENDER_MODE) {
@@ -669,83 +676,31 @@ void Application::draw_coordinates() {
 void Application::draw_hud() {
   textManager.clear();
   messages.clear();
+  textManager.resize(screenW, screenH);
 
-  const size_t size = 16;
-  const float x0 = use_hdpi ? screenW - 300 * 2 : screenW - 300;
-  const float y0 = use_hdpi ? 128 : 64;
-  const int inc = use_hdpi ? 48 : 24;
-  float y = y0 + inc - size;
-
-  // No selection --> no messages.
-  if (!scene->has_selection()) {
-    draw_string(x0, y, "No mesh feature is selected", size, text_color);
-    y += inc;
-  } else {
-    GLScene::SelectionInfo *selectionInfo = scene->get_selection_info();
-    for (const string &s : selectionInfo->info) {
-      size_t split = s.find_first_of(":");
-      if (split != string::npos) {
-        split++;
-        string s1 = s.substr(0, split);
-        string s2 = s.substr(split);
-        draw_string(x0, y, s1, size, text_color);
-        draw_string(x0 + (use_hdpi ? 150 : 75), y, s2, size, text_color);
-      } else {
-        draw_string(x0, y, s, size, text_color);
-      }
-      y += inc;
-    }
+  if (renderer) {
+    const size_t size = 14;
+    const float margin = use_hdpi ? 32.f : 16.f;
+    const float y0 = use_hdpi ? 48.f : 24.f;
+    std::string hud = "SPP: " + std::to_string(renderer->get_ns_aa()) +
+                      "| Ray Depth: " + std::to_string(renderer->get_max_ray_depth()) +
+                      "| Light Samples: " + std::to_string(renderer->get_ns_area_light());
+    float w = textManager.measure_width(hud, size);
+    float x0 = std::max(margin, (float)screenW - w - margin);
+    draw_string(x0, y0, hud, size, Color(0.15, 0.5, 0.15));
   }
 
-  // -- First draw a lovely black rectangle.
-
-  glPushAttrib(GL_VIEWPORT_BIT);
+  glPushAttrib(GL_ALL_ATTRIB_BITS);
   glViewport(0, 0, screenW, screenH);
-
-  glMatrixMode(GL_PROJECTION);
-  glPushMatrix();
-  glLoadIdentity();
-  glOrtho(0, screenW, screenH, 0, 0, 1);
-
-  glMatrixMode(GL_MODELVIEW);
-  glPushMatrix();
-  glLoadIdentity();
-  glTranslatef(0, 0, -1);
-
-  // -- Black with opacity .8;
-
-  glColor4f(0.0, 0.0, 0.0, 0.8);
-
-  float min_x = x0 - 32;
-  float min_y = y0 - 32;
-  float max_x = screenW;
-  float max_y = y;
-
-  float z = 0.0;
-
   glDisable(GL_DEPTH_TEST);
   glDisable(GL_LIGHTING);
-
-  glBegin(GL_QUADS);
-
-  glVertex3f(min_x, min_y, z);
-  glVertex3f(min_x, max_y, z);
-  glVertex3f(max_x, max_y, z);
-  glVertex3f(max_x, min_y, z);
-  glEnd();
-
-  glMatrixMode(GL_PROJECTION);
-  glPopMatrix();
-
-  glMatrixMode(GL_MODELVIEW);
-  glPopMatrix();
-
-  glPopAttrib();
-
-  glEnable(GL_LIGHTING);
-  glEnable(GL_DEPTH_TEST);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
   textManager.render();
+  glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+  glPopAttrib();
 }
 
 } // namespace CGL

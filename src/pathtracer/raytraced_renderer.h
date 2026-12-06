@@ -159,6 +159,10 @@ public:
    */
   void key_press(int key);
 
+  size_t get_ns_aa() const { return pt ? pt->ns_aa : 0; }
+  size_t get_max_ray_depth() const { return pt ? pt->max_ray_depth : 0; }
+  size_t get_ns_area_light() const { return pt ? pt->ns_area_light : 0; }
+
   /**
    * Save rendered result to png file.
    */
