@@ -607,7 +607,13 @@ void RaytracedRenderer::raytrace_gpu() {
   timer.start();
 
   sync_gpu_settings();
-  render_init(gpu_buffers, (int)w, (int)h); // (re)allocates if size changed, zeroes accumulator
+  // -f -D -U (UNREVIEWED CLAUDE CODE): trace at half size in each direction
+  // (1/4 of the rays) and let the denoiser upscale 2x, like live mode
+  const bool up = file_upscale && denoise;
+  const int rw = up ? ((int)w + 1) / 2 : (int)w, rh = up ? ((int)h + 1) / 2 : (int)h;
+  if (up)
+    fprintf(stdout, "[PathTracer] Tracing at %dx%d, denoiser upscales 2x to %zux%zu\n", rw, rh, w, h);
+  render_init(gpu_buffers, rw, rh); // (re)allocates if size changed, zeroes accumulator
   const GPUSceneView view = gpu_scene->view();
   const GPUCamera cam = camera->to_gpu();
   const int ns_aa = std::max(1, (int)pt->ns_aa);
@@ -618,11 +624,16 @@ void RaytracedRenderer::raytrace_gpu() {
   // CPU; the HDR image never does. Reads exposure / filmic / white each time,
   // so key presses during a render show up at the next update.
   auto show = [&]() {
-    const Vector3D *linear = denoise ? optix_denoise_device(optix, gpu_buffers) : nullptr;
     GPUToneMap tm;
     tm.scale = pt->exposure;
     tm.filmic = pt->filmic;
     tm.white = pt->white;
+    if (up) { // (2 rw) x (2 rh) upscaled image, cropped to w x h
+      const Vector3D *linear = optix_denoise_temporal(optix, gpu_buffers, cam, true, true);
+      render_tonemap_image(gpu_buffers, linear, 2 * rw, (int)w, (int)h, tm, frameBuffer.data.data());
+      return;
+    }
+    const Vector3D *linear = denoise ? optix_denoise_device(optix, gpu_buffers) : nullptr;
     render_tonemap(gpu_buffers, linear, tm, frameBuffer.data.data());
   };
 
@@ -658,14 +669,17 @@ void RaytracedRenderer::raytrace_gpu() {
 
   timer.stop();
   // Camera rays only (one per pixel per sample); shadow rays aren't counted
-  double camera_rays = (double)w * h * ns_aa;
+  double camera_rays = (double)rw * rh * ns_aa;
   fprintf(stdout, "[PathTracer] Done! (%.4fs, %.2f M camera rays/s)\n", timer.duration(), camera_rays / timer.duration() / 1e6);
   fflush(stdout);
 
   // Also keep the finished HDR image on the CPU (one copy, not timed above):
   // the exposure / filmic / white keys re-tone-map a finished render from
   // sampleBuffer without the GPU (see the 'x' / 't' / 'n' / 'm' keys).
-  if (denoise)
+  if (up)
+    copy_image_to_host(optix_denoise_temporal(optix, gpu_buffers, cam, true, true),
+                       2 * rw, (int)w, (int)h, pt->sampleBuffer.data.data());
+  else if (denoise)
     optix_denoise(optix, gpu_buffers, pt->sampleBuffer.data.data());
   else
     render_readback(gpu_buffers, pt->sampleBuffer.data.data());
@@ -683,6 +697,7 @@ void RaytracedRenderer::raytrace_gpu() {
 
 void RaytracedRenderer::render_to_file(string filename, size_t x, size_t y, size_t dx, size_t dy) {
   if (x == -1) {
+    file_upscale = upscale; // -U also applies here, with -D (see raytrace_gpu)
     unique_lock<std::mutex> lk(m_done);
     start_raytracing();
     cv_done.wait(lk, [this]{ return state == DONE; });

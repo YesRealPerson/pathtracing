@@ -140,6 +140,7 @@ set(APPLICATION_HEADERS
     # glTF loader
     src/scene/gltf/cgltf.h
     src/scene/gltf/stb_image.h
+    src/scene/gltf/stb_dxt.h
     src/scene/gltf/gltf_loader.h
     # Dynamic Scene
     src/scene/gl_scene/ambient_light.h

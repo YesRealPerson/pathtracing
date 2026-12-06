@@ -38,7 +38,12 @@ void usage(const char *binaryName) {
   printf("  -T               Filmic (ACES) tone mapping instead of clipping\n");
   printf("  -D               Denoise the result (OptiX AI denoiser)\n");
   printf("  -U               Live mode: trace at half size and upscale 2x with the\n"
-         "                   denoiser (DLSS-style; needs -D or G)\n");
+         "                   denoiser (DLSS-style; needs -D or G). With -f -D, the\n"
+         "                   windowless render is upscaled the same way\n");
+  printf("  -C               Keep glTF textures uncompressed (RGBA8). Default:\n"
+         "                   BC1/BC3 block compression, 4-8x less GPU memory\n");
+  printf("  -M  <SIZE>       Downscale glTF normal / metallic-roughness maps to at\n"
+         "                   most SIZE px per side (halving; saves GPU memory)\n");
   printf("  -K  <R> <G> <B>  Constant sky radiance for rays that leave the scene\n"
          "                   (GPU; default 0 0 0 = black)\n");
   printf("  -W  <WHITE>      Highlight compression: brightness WHITE (after\n"
@@ -97,6 +102,8 @@ int main(int argc, char **argv) {
   size_t w = 0, h = 0, x = -1, y = 0, dx = 0, dy = 0;
   string output_file_name, cam_settings = "";
   string sceneFilePath;
+  bool compress_textures = true;  // -C turns it off
+  int data_map_max_size = 0;      // -M: cap for normal / metallic-roughness maps
   if (argc == 1) { // no argument specifiers, launch GUI to get the settings
 #define SETTINGSFILE_PATH "settings.txt"
     PathtracerLauncherGUI::GUISettings settings;
@@ -133,11 +140,17 @@ int main(int argc, char **argv) {
       config.pathtracer_accumulate_bounces = settings.pathtracer_accumulate_bounces;
     }
   } else {
-    while ((opt = getopt(argc, argv, "s:l:t:m:o:e:h:H:f:r:c:b:d:a:p:x:TW:DK:U")) !=
+    while ((opt = getopt(argc, argv, "s:l:t:m:o:e:h:H:f:r:c:b:d:a:p:x:TW:DK:UCM:")) !=
            -1) { // for each option...
       switch (opt) {
       case 'D':
         config.pathtracer_denoise = true;
+        break;
+      case 'C':
+        compress_textures = false;
+        break;
+      case 'M':
+        data_map_max_size = atoi(optarg);
         break;
       case 'U':
         config.pathtracer_upscale = true;
@@ -238,7 +251,7 @@ int main(int argc, char **argv) {
   const bool is_gltf = GLTF::is_gltf_path(sceneFilePath);
   Collada::SceneInfo *sceneInfo = new Collada::SceneInfo();
   int load_result = is_gltf
-      ? GLTF::load(sceneFilePath.c_str(), sceneInfo)
+      ? GLTF::load(sceneFilePath.c_str(), sceneInfo, compress_textures, data_map_max_size)
       : Collada::ColladaParser::load(sceneFilePath.c_str(), sceneInfo);
   if (load_result < 0) {
     if (is_gltf) GLTF::release(sceneInfo);

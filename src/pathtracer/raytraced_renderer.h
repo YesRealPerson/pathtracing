@@ -331,6 +331,9 @@ public:
   GPUOptixState* optix = nullptr; ///< owned; created by set_gpu_scene (UNREVIEWED CLAUDE CODE)
   bool denoise = false;           ///< -D: show / save the OptiX-denoised image
   bool upscale = false;           ///< -U: live mode renders at half size, upscaled 2x
+  /// -f with -D -U: the windowless render also traces at half size and lets
+  /// the denoiser upscale 2x (set by render_to_file). (UNREVIEWED CLAUDE CODE)
+  bool file_upscale = false;
   Vector3D sky;                   ///< -K: constant sky radiance (0 = black)
 
   // Live mode //
