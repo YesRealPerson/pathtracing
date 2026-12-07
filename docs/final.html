@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<title>CUDA Accelerated Path Tracing</title>
+		<script src='https://cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.4/MathJax.js?config=default'></script>
+		<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
+		<style>
+			h1 {
+				text-align: center;
+			}
+
+			.container {
+				margin: 0 auto;
+				padding: 60px 20%;
+			}
+
+			figure {
+				text-align: center;
+				margin: 16px 0;
+			}
+
+			img {
+				display: inline-block;
+				max-width: 100%;
+			}
+
+			body {
+				font-family: 'Inter', sans-serif;
+				line-height: 1.5;
+			}
+
+			code {
+				color: #188038;
+			}
+
+			pre {
+				background-color: #f1f3f4;
+				border-radius: 8px;
+				padding: 12px 16px;
+				overflow-x: auto;
+				font-size: 13px;
+			}
+
+			pre code {
+				color: #37474f;
+			}
+
+			.image-grid {
+				width: 100%;
+				table-layout: fixed;
+				text-align: center;
+				border-collapse: collapse;
+			}
+
+			.image-grid td {
+				padding: 4px;
+				vertical-align: top;
+			}
+
+			.image-grid img {
+				width: 100%;
+			}
+
+			.data-table {
+				border-collapse: collapse;
+				text-align: center;
+				margin: 16px auto;
+			}
+
+			.data-table th,
+			.data-table td {
+				border: 1px solid #ccc;
+				padding: 8px 16px;
+			}
+
+			.data-table th {
+				background-color: #f2f2f2;
+				font-weight: 600;
+			}
+
+			.table-note {
+				text-align: center;
+				font-style: italic;
+				color: #666;
+			}
+
+			@media (max-width: 800px) {
+				.container {
+					padding: 30px 5%;
+				}
+
+				.data-table th,
+				.data-table td {
+					padding: 6px;
+				}
+			}
+		</style>
+	</head>
+	<body>
+		<div class="container">
+		<h1>CUDA Accelerated Path Tracing</h1>
+		<div style="text-align: center;">Names: Stephen Park, Connor Lu, Abe Karikkineth, Charlie Si</div>
+
+		<br>
+
+		Link to webpage: <a href="https://pathtrace.confluxes.net/final.html">pathtrace.confluxes.net/final.html</a>
+
+		<br>
+
+		Link to GitHub repository: <a href="https://github.com/YesRealPerson/pathtracing">github.com/YesRealPerson/pathtracing</a>
+        <br>
+        Link to video: <a href="https://drive.google.com/file/d/1TyrAGuAULb14LZ05EKkJl7Tjgeb0xNsw/view">https://drive.google.com/file/d/1TyrAGuAULb14LZ05EKkJl7Tjgeb0xNsw/view</a>
+        <br>
+        Link to slideshow: <a href="https://docs.google.com/presentation/d/1ZHdoNr1xmEJz9HSIIDbWBYjrjxP0N14h81zqWy-0CBY/edit?usp=sharing">https://docs.google.com/presentation/d/1ZHdoNr1xmEJz9HSIIDbWBYjrjxP0N14h81zqWy-0CBY/edit?usp=sharing</a>
+        
+
+		<h2>Abstract</h2>
+		<p>Path tracing is a highly hardware intensive task due to the sheer quantity of calculations needed to create high quality results. The homework Path Tracer implementation utilizes the CPU, where rendering large and complex scenes at higher resolutions would lead to long runtimes in the realm of hours. Decreasing the time for rendering graphics is an important problem in the industry from rendering complex animations to real time rendering for video games. The GPU is extremely powerful for parallelizing such workflows due to the thousands of compute units they have on modern hardware. We’ve modified the Path Tracer to run through NVIDIA’s CUDA (Compute Unified Device Architecture), allowing the GPU to run these workloads using parallel operations. To do this we made GPU equivalents of all scene objects and path tracing operations. In extremely complex scenes (wall-e.dae 240,326 triangles) our purely CUDA path tracer sees a 24x speedup (20s to .82s). We also explore further speedup mechanisms through NVIDIA’s OptiX library which takes proper advantage of NVIDIA RT cores to hardware accelerate BVH intersection, proprietary denoising and upscaling models. These changes boost our speeds to 250x (20s to .08s) and enable us to do real time rendering of scenes with millions of triangles at HD resolutions.</p>
+
+		<h2>Technical Approach</h2>
+
+		<h3>GPU Elements</h3>
+		<p>We tackled this project with the approach of translation first. Meaning that we wanted to preserve the existing workflows as much as possible. In this process, we found that many things translated well directly to CUDA code, simply just needing to be converted to simple structs rather than full on interfaces. However, many elements in scenes take advantage of polymorphism (i.e. <code>primitive-&gt;intersect()</code>). This includes primitives, BSDFs, and lights. Polymorphism creates two main problems when working with the GPU. First, because the function target is not known at compile time, every single ray we trace would have to make a memory access to look up the target function. Second, by extension of this we cannot inline these functions. Generally speaking, because GPUs are so massively parallel the cost of each thread having a large stack frame builds up very quickly, thus inlining becomes very important. We fix this by changing objects with multiple types (e.g. primitives, BSDFs, lights) to have an <code>enum</code> member of each that stores what specific type of object it is. Using this we can add switch statements inside kernels.</p>
+
+		<p>General intersect function that gets inlined.</p>
+<pre><code>__device__ inline bool intersect_primitive(const GPUSceneView &amp;scene, int prim_id,
+                                           GPURay &amp;r, GPUIntersect &amp;hit)
+{
+    const GPUPrimitive &amp;p = scene.primitives[prim_id];
+    switch (p.type)
+    {
+    case GPU_PRIM_TRIANGLE:
+      return intersect_triangle(p, prim_id, r, hit);
+    case GPU_PRIM_SPHERE:
+      return intersect_sphere(p, prim_id, r, hit);
+    }
+    return false;
+}</code></pre>
+
+		<p>Using this we added <code>create_gpu</code> functions in each type of object that allow us to keep the original scene loading code and simply create GPU analogues in CPU memory, combine them into a GPU scene struct as a struct of arrays, then upload the entire scene to the GPU, so while not entirely efficient it works very well for keeping this process simple.</p>
+
+		<p><code>create_gpu</code> for triangles</p>
+<pre><code>void Triangle::createGPU(GPUPrimitive_t* prim) const {
+  prim-&gt;a = this-&gt;p1;
+  prim-&gt;b = this-&gt;p2;
+  prim-&gt;c = this-&gt;p3;
+  prim-&gt;na = this-&gt;n1;
+  prim-&gt;nb = this-&gt;n2;
+  prim-&gt;nc = this-&gt;n3;
+  prim-&gt;type = GPU_PRIM_TRIANGLE;
+}</code></pre>
+
+		<p>In addition to scene elements we also made GPU equivalents for helper functions for ray generation and random sampling. On the note of randomness, due to the fact that we request so many randoms in parallel it would lead to massive amounts of overhead to wait to access the shared random state. Thus in CUDA we initialize random states per pixel as an additional step.</p>
+
+		<p>Random state initialization</p>
+<pre><code>__global__ void curand_setup(curandStatePhilox4_32_10_t *states, int w, int h)
+{
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x &gt;= w || y &gt;= h)
+      return;
+    int id = y * w + x;
+    curand_init(184, id, 0, &amp;states[id]);
+}
+
+// Usage would be like
+curand_uniform(&amp;states[id]);</code></pre>
+
+		<h3>Core Rendering Loop</h3>
+		<p>The primary problem with just replacing the existing ray throwing and bouncing code from the original path tracer is its use of recursion. As mentioned before, stack space is extremely limited on the GPU. We can get around hard function calls through inlining but recursion would quickly lead to slow downs or outright crashes, so we restructure recursive functionality into while loops. From this point it works fairly well out of the box.</p>
+
+		<p>All that’s left to do is call the core rendering kernel. Notably, NVIDIA GPUs are organized into “warps” of 32 threads, and kernels are launched as a grid of blocks of threads. Therefore, to fully utilize the GPU we run our kernel in 16x16 blocks for as many blocks as it takes to cover the entire screen.</p>
+
+		<p>From here, we wait until the GPU finishes the workload, copy back the buffer from GPU memory into the CPU buffer and read it to the screen.</p>
+
+		<p>An example kernel for debug shading</p>
+<pre><code>__global__ void render_preview_kernel(
+    GPUSceneView scene, GPUCamera cam,
+    Vector3D *out, int w, int h,
+    curandStatePhilox4_32_10_t *states)
+{
+  int x = blockIdx.x * blockDim.x + threadIdx.x;
+  int y = blockIdx.y * blockDim.y + threadIdx.y;
+  if (x &gt;= w || y &gt;= h)
+    return;
+  int id = y * w + x;
+
+  GPURay r = camera_ray(cam, (x + 0.5f) / w, (y + 0.5f) / h);
+  GPUIntersect hit;
+  Vector3D L_out(0.f);
+  if (intersect_scene(scene, r, hit)) {
+    L_out = (hit.t == INFINITY) ? debug_shading(r.d) : normal_shading(hit.n);
+  }
+  out[x + y * w] = L_out;
+}</code></pre>
+
+		<hr>
+
+		<p>After achieving our base goal of accelerating our path tracer we found our next steps were to add additional visual and interactable elements to the path tracer.</p>
+
+		<h3>BVH Construction &amp; Intersection</h3>
+		<p>The algorithms used for BVH construction and traversal did not change much from our initial design in our CPU implementation of the path tracer. The build still splits at the midpoint of the longest axis of the centroid bounding box and falls back to a median split when one side would be empty. In our initial CUDA implementation, we construct the BVH tree on the CPU once before rendering, and then copy all the primitives and BVH nodes to GPU memory. However, as said previously, we made adjustments to adapt to the GPU hardware by converting recursive functions into iterative loops, utilizing an explicit stack in each thread’s local memory, and by flattening pointers inside structs with arrays of structs.</p>
+<pre><code>typedef struct GPUBVHNode {
+  Vector3D bb_min, bb_max;
+  int left, right;
+  int start, count;
+} GPUBVHNode_t;</code></pre>
+
+		<p>In our GPU BVH nodes, instead of having a recursive tree of pointers, we have replaced it with an array of BVH nodes, and each BVH node points to its left and right via index. For primitives, they are passed as an array of primitives and the start marks the index in the primitive array where the primitives exist for this node and count is the number of primitives contained in the node.</p>
+<pre><code>int stack[GPU_BVH_STACK_SIZE];
+int sp = 0;
+stack[sp++] = 0; // root
+while (sp &gt; 0)
+{
+  const GPUBVHNode &amp;node = scene.nodes[stack[--sp]];
+  if (!intersect_bbox(node.bb_min, node.bb_max, r, r.min_t, r.max_t))
+    continue;
+  if (node.count &gt; 0)
+  {
+    for (int i = node.start; i &lt; node.start + node.count; i++)
+      intersect_primitive(scene, i, r, hit);
+  }
+  else
+  {
+    stack[sp++] = node.right;
+    stack[sp++] = node.left;
+  }
+}</code></pre>
+
+		<p>Here is an example of how we have converted our BVH intersection to not be recursive and instead be iterative using the explicit stack. In our project, we set the stack size to 64, and since we’re working with int types for indexes pushed to the stack, we would use a max of 256B per thread. The way we use the stack is that we store the BVH nodes we pop when traversing starting from the root, and then keep on traversing until the stack is empty. So in essence this replicates our recursive logic, but it has been flattened to be iterative because recursion on the GPU is slow and limited by each thread's small call stack.</p>
+
+		<h3>BSDFs</h3>
+		<p>We had no original implementation of mirror, refraction, and glass BSDFs, so we implemented code for both the CPU and GPU. In the CPU, we implement material sampling in <code>sample::f()</code> for each MirrorBSDF, GlassBSDF, and RefractionBSDF. The GPU equivalents are implemented in the <code>bsdf_sample_f()</code> in gpu_render.cu. The logic between the two remains pretty much the same. Each material has its own <code>create_gpu()</code> function that passes down its material properties, and added transmittance and ior (index of refraction) parameters to be passed along the <code>GPUBSDF</code> struct.</p>
+
+		<p>For the mirror BSDF, it reflects the ray vector in the opposite tangential direction and samples in that direction with probability 1.</p>
+<pre><code>case MIRROR:
+      *wi = Vector3D(-wo.x, -wo.y, wo.z);
+      *pdf = 1.f;
+      return fabsf(wi-&gt;z) &gt; 0.f ? bsdf.reflectance / fabsf(wi-&gt;z) : Vector3D(0.f);</code></pre>
+
+		<p>For the refraction BSDF, we apply Snell's Law to determine if there is total internal reflection and calculate the refraction angle if not. If there is total internal reflection, we make the surface black, and don't transmit a direction. This is not a realistic material, but made just to demonstrate refraction in isolation.</p>
+
+		\[ \eta_i \sin\theta_i = \eta_t \sin\theta_t \]
+
+		\[ \sin\theta_t > 1 \qquad \text{Total (internal) reflection} \]
+
+<pre><code>case REFRACTION:
+    {
+      *wi = Vector3D(0.f);
+      *pdf = 0.f;
+      if (bsdf.ior &lt;= 0.f) return Vector3D(0.f);
+
+      const float eta = wo.z &gt; 0.f ? 1.f / bsdf.ior : bsdf.ior;
+      const float cosThetaI = fabsf(wo.z);
+      const float sin2ThetaT = eta * eta * fmaxf(0.f, 1.f - cosThetaI * cosThetaI);
+      if (sin2ThetaT &gt;= 1.f) return Vector3D(0.f);
+
+      // Snell's Law
+      const float cosThetaT = sqrtf(1.f - sin2ThetaT);
+      *wi = Vector3D(-eta * wo.x, -eta * wo.y, wo.z &gt; 0.f ? -cosThetaT : cosThetaT);
+      *pdf = 1.f;
+      return bsdf.transmittance * (eta * eta / fabsf(wi-&gt;z));
+    }</code></pre>
+
+		<p>The glass BSDF combines properties of reflection and refraction from the mirror and refraction BSDFs. We calculate Fresnel reflectance and use that to randomize whether we sample reflectance or refraction/transmittance, unless there is total internal reflection, then we always reflect.</p>
+<pre><code>      // fresnel calculation
+      const float rs = (eta * cosThetaI - cosThetaT) /
+                       (eta * cosThetaI + cosThetaT);
+      const float rp = (cosThetaI - eta * cosThetaT) /
+                       (cosThetaI + eta * cosThetaT);
+      const float fresnel = fminf(1.f, fmaxf(0.f, 0.5f * (rs * rs + rp * rp)));
+
+      // sample reflection w/ probability F and refraction/transmittance w/ probability 1-F
+
+      // reflection
+      if (fresnel &gt;= 1.f || curand_uniform(rng) &lt; fresnel)
+      {
+        *wi = Vector3D(-wo.x, -wo.y, wo.z);
+        const float cosine = fabsf(wi-&gt;z);
+        if (cosine == 0.f) return Vector3D(0.f);
+        *pdf = fresnel;
+        return bsdf.reflectance * (fresnel / cosine);
+      }
+
+      // transmission
+      *wi = Vector3D(-eta * wo.x, -eta * wo.y,
+                     wo.z &gt; 0.f ? -cosThetaT : cosThetaT);
+      const float cosine = fabsf(wi-&gt;z);
+      if (cosine == 0.f) return Vector3D(0.f);
+      *pdf = 1.f - fresnel;
+      return bsdf.transmittance * (*pdf * eta * eta / cosine);
+    }</code></pre>
+
+		<table class="image-grid">
+			<tr>
+				<td>
+					<img src="assets/mirror_refraction_spheres.jpg" alt="Cornell box with a mirror sphere and a refraction sphere"/>
+					<figcaption>Mirror and Refraction spheres</figcaption>
+				</td>
+				<td>
+					<img src="assets/mirror_glass_spheres.jpg" alt="Cornell box with a mirror sphere and a glass sphere"/>
+					<figcaption>Mirror and glass spheres</figcaption>
+				</td>
+			</tr>
+			<tr>
+				<td>
+					<img src="assets/dragon.jpg" alt="Reflective gold dragon in a Cornell box"/>
+				</td>
+				<td>
+					<img src="assets/lucy.jpg" alt="Glass winged statue in a Cornell box"/>
+				</td>
+			</tr>
+		</table>
+
+		<h3>Scene Interactability</h3>
+		<p>Now that we’ve made the path tracer ridiculously fast, we now need to get it visually working in real time. For this we added WASD movement and camera mouse panning.</p>
+
+		<p>To implement this we have booleans that are triggered on keypress for WASD and QE for down/up. From there we offset the camera position by a camera speed variable depending on which directions are enabled at a given time.</p>
+<pre><code>void Camera::move_by(const float dx, const float dy, const float dz) {
+  const Vector3D displacement = c2w[0] * dx * speed + Vector3D(0,1,0) * dy * speed - c2w[2] * dz * speed;
+  pos += displacement;
+  targetPos += displacement;
+}</code></pre>
+
+		<p>We also add mouse panning when left-click is held.<br>
+		We calculate the target position as follows and let existing starter code handle the rest.</p>
+<pre><code>Vector3D dirToCamera(r * sinPhi * sin(theta), r * cos(phi),r * sinPhi * cos(theta));
+targetPos = pos - dirToCamera;
+compute_position();</code></pre>
+
+		<p>Where <code>phi</code> and <code>theta</code> are the angles from the y-axis to the horizontal and the z-axis to the x-axis respectively.</p>
+
+		<figure>
+			<img src="assets/wallecuda.gif" alt="Moving the camera around WALL-E in real time with the CUDA path tracer" style="width:100%"/>
+		</figure>
+
+		<hr>
+
+		<h2>Extra Explorations</h2>
+
+		<h3>glTF</h3>
+		<p>The question quickly arose of how far could we push the path tracer? The first thing we wanted was to try and render more complex scenes. We introduced support for glTF, a 3D file format that would allow us to import more complex scenes. Naturally, this glTF loader would take a lot of effort and time, which we felt was not too closely related to our interests in the project. This is pretty much what marks the introduction of AI into the project to explore tangential problems like loading more complex scenes.</p>
+
+		<figure>
+			<img src="assets/gltf_scene.jpg" alt="Complex textured glTF scene rendered with the path tracer" style="width:100%"/>
+		</figure>
+
+		<p>This naturally involved introducing things like textures into the path tracer as well. In addition, it would necessitate the optimization of loading textures onto the GPU and for complex scenes as they could take well over the gigabytes of VRAM on our GPU (Morning Star contains 136GB of raw textures!). To solve this we utilized texture compression to fit loading these scenes onto GPU VRAM.</p>
+
+		<h3>OptiX</h3>
+		<p>OptiX is NVIDIA’s proprietary ray tracing library which means they have much faster hardware optimized versions of everything we wrote. Thus now that we understood how all these processes worked we opted to switch our BVH construction and intersection tests to OptiX.</p>
+
+		<figure>
+			<img src="assets/walleoptix.gif" alt="Moving the camera around WALL-E in real time with OptiX" style="width:70%"/>
+		</figure>
+
+		<p>As a comparison wall-e.dae runs in .82s in our implementation and .08s using OptiX!</p>
+
+		<p>In addition to this OptiX also gives us access to NVIDIA denoising and upscaling models.</p>
+
+		<table class="image-grid">
+			<tr>
+				<td><img src="assets/denoise_off.jpg" alt="Sponza at 1 sample per pixel without denoising"/></td>
+				<td><img src="assets/denoise_on.jpg" alt="Sponza at 1 sample per pixel with the OptiX denoiser"/></td>
+			</tr>
+		</table>
+
+		<p>At 1 spp the denoiser does an impressive job, notably it does make a noticeable impact on performance from about 0.02s to 0.025s.</p>
+
+		<p>However we can counteract this by introducing the upscaler! The upscaler does produce fairly noticeable artifacts at low input resolutions but by no means does it look that bad.</p>
+
+		<table class="image-grid">
+			<tr>
+				<td><img src="assets/upsamplefps.gif" alt="Sponza in real time with 2x upscaling on, at about 90 fps"/></td>
+				<td><img src="assets/noupsamplefps.gif" alt="Sponza in real time with upscaling off, at about 60 fps"/></td>
+			</tr>
+		</table>
+
+		<p>90 fps vs 60 fps is pretty good though!</p>
+
+		<h3>Volumetric Fog</h3>
+		<p>Effectively, whenever we throw rays we draw a random distance based on the density of the fog (denser is a lower value). If this number is before we hit an object we scatter the ray. Scattering a ray is just our bounce function where we send rays in random directions and sample the light that hits there. Once we’ve collected the luminance we multiply this by an albedo value.</p>
+
+		<h2>Results</h2>
+		<table class="data-table">
+			<tr><th>CPU to GPU Time</th><th>CPU</th><th>GPU</th></tr>
+			<tr><td>Teapot (2,464 tri.)</td><td>4.10s</td><td>0.024s</td></tr>
+			<tr><td>Max Planck (50,801 tri.)</td><td>5.06s</td><td>0.074s</td></tr>
+			<tr><td>WALL-E (240,326 tri.)</td><td>19.97s</td><td>0.821s</td></tr>
+		</table>
+		<p class="table-note">On M4 Pro CPU and on an RTX 5090 at 32 samples per area light and 64 samples per pixel 1280x960</p>
+
+		<table class="data-table">
+			<tr><th>Scene</th><th>Triangles</th><th>CUDA</th><th>OptiX</th><th>Speedup</th></tr>
+			<tr><td>teapot</td><td>2,464</td><td>0.431s</td><td>0.139s</td><td>3.1×</td></tr>
+			<tr><td>Max Planck</td><td>50,801</td><td>0.838s</td><td>0.156s</td><td>5.4×</td></tr>
+			<tr><td>dragon</td><td>105,120</td><td>16.8s</td><td>1.09s</td><td>15×</td></tr>
+			<tr><td>blob</td><td>196,608</td><td>16.7s</td><td>0.787s</td><td>21×</td></tr>
+			<tr><td>WALL-E</td><td>240,326</td><td>37.9s</td><td>1.46s</td><td>26×</td></tr>
+			<tr><td>Sponza*</td><td>3.75M</td><td>11.3s</td><td>0.131s</td><td>86×</td></tr>
+			<tr><td>Morningstar*</td><td>16.6M</td><td>218.2s</td><td>0.133s</td><td>1,641×</td></tr>
+		</table>
+		<p class="table-note">1080p, 1024spp, 5 bounces, 32 samples/light<br/>*glTF scenes at 16spp and 1 sample/light</p>
+
+		<table class="image-grid">
+			<tr>
+				<td><a href="assets/render01.jpg"><img src="assets/render01.jpg" alt="White and red monumental interior"/></a></td>
+				<td><a href="assets/render02.jpg"><img src="assets/render02.jpg" alt="Dark red interior with a burning centerpiece"/></a></td>
+			</tr>
+			<tr>
+				<td><a href="assets/render03.jpg"><img src="assets/render03.jpg" alt="Teal-lit industrial interior"/></a></td>
+				<td><a href="assets/render04.jpg"><img src="assets/render04.jpg" alt="Pink and teal interior with stairs"/></a></td>
+			</tr>
+			<tr>
+				<td><a href="assets/render05.jpg"><img src="assets/render05.jpg" alt="Orange and white machinery room"/></a></td>
+				<td><a href="assets/render06.jpg"><img src="assets/render06.jpg" alt="Dark blue corridor with lit wall panels"/></a></td>
+			</tr>
+			<tr>
+				<td><a href="assets/render07.jpg"><img src="assets/render07.jpg" alt="Wide view of a white and orange facility"/></a></td>
+				<td><a href="assets/render08.jpg"><img src="assets/render08.jpg" alt="Sponza with volumetric fog"/></a></td>
+			</tr>
+			<tr>
+				<td><a href="assets/render09.jpg"><img src="assets/render09.jpg" alt="Ruins with volumetric fog"/></a></td>
+				<td><a href="assets/render10.jpg"><img src="assets/render10.jpg" alt="Teal and blue interior with a cloaked figure"/></a></td>
+			</tr>
+			<tr>
+				<td><a href="assets/render11.jpg"><img src="assets/render11.jpg" alt="Space station ring beside a planet"/></a></td>
+				<td><a href="assets/render12.jpg"><img src="assets/render12.jpg" alt="Dark station interior with a curved walkway"/></a></td>
+			</tr>
+		</table>
+
+		<h2>Takeaways</h2>
+		<ol>
+			<li>Quality is taken for granted in modern computer graphics and game engines, implementing a path tracer itself is already challenging and trying to optimize it with GPU rendering and other techniques is even more difficult.</li>
+			<li>We also learned how powerful hardware acceleration can be, as it allowed us to achieve incredible speedups compared to CPU rendering, especially for more complex scenes. It is especially important in real-time rendering applications where we have to draw many frames a second.</li>
+			<li>Finally, we learned that shortcuts using AI models for techniques like denoising and upscaling can be much more practical and efficient compared to brute force GPU computation.</li>
+		</ol>
+
+		<h2>References</h2>
+		<ul>
+			<li><a href="https://docs.nvidia.com/cuda/">CUDA Docs</a></li>
+			<li><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/index.html">CUDA Programming Guide</a></li>
+			<li><a href="https://github.com/NVIDIA/cuda-samples">CUDA Code Samples</a></li>
+			<li><a href="https://raytracing-docs.nvidia.com/optix8/guide/index.html#preface#">OptiX Docs</a></li>
+			<li><a href="https://developer.nvidia.com/optix-denoiser">OptiX Denoiser</a></li>
+			<li>Bungie for scenes from Destiny 2</li>
+		</ul>
+
+		<h2>Contributions</h2>
+		<ul>
+			<li>Stephen - Core rendering loop, glTF support, volumetric fog support</li>
+			<li>Connor - BVH construction and intersection, OptiX integration, texture compression</li>
+			<li>Charlie - BSDFs</li>
+			<li>Abe - Interactability</li>
+		</ul>
+		</div>
+	</body>
+</html>
