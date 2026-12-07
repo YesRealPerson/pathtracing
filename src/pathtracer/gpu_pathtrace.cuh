@@ -692,6 +692,43 @@ namespace CGL
     if (scene.num_lights == 0)
       return L_out;
     const Vector3D hit_p = p;
+
+    // (UNREVIEWED CLAUDE CODE) A few point / spot / directional lights only:
+    // a delta light has one direction, so repeated samples of it are identical
+    // shadow rays. Evaluate each light exactly once instead of -l RIS samples
+    // (what the per-light loop in pure does with n = 1 for these lights).
+    const int MAX_EXACT_LIGHTS = 8;
+    bool all_delta = scene.num_lights <= MAX_EXACT_LIGHTS;
+    for (int i = 0; all_delta && i < scene.num_lights; i++)
+    {
+      const int t = scene.lights[i].type;
+      all_delta = t == GPU_LIGHT_POINT || t == GPU_LIGHT_SPOT ||
+                  t == GPU_LIGHT_DIRECTIONAL || t == GPU_LIGHT_UNKNOWN;
+    }
+    if (all_delta)
+    {
+      for (int i = 0; i < scene.num_lights; i++)
+      {
+        const GPULight &light = scene.lights[i];
+        if (light.type == GPU_LIGHT_UNKNOWN)
+          continue;
+        Vector3D wi;
+        float dist, pdf;
+        const Vector3D L = sample_L(light, rng, hit_p, &wi, &dist, &pdf); // no random numbers used
+        const Vector3D e = eval(wi);
+        if (e.x <= 0.f && e.y <= 0.f && e.z <= 0.f)
+          continue;
+        const Vector3D c = e * L * fog_transmittance(scene, hit_p, wi, dist);
+        if (!(c.x > 0.f || c.y > 0.f || c.z > 0.f))
+          continue;
+        const float d_end =
+            isfinite(dist) ? fmaxf(dist * (1.f - 1e-5f) - EPS_F2, 0.f) : dist;
+        if (!tracer.any(make_gpu_ray(o, wi, 0.f, d_end)))
+          L_out += c;
+      }
+      return L_out;
+    }
+
     const int RIS_CANDIDATES = min(32, scene.num_lights);
     for (int s = 0; s < scene.ns_area_light; s++)
     {
