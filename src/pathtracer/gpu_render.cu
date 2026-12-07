@@ -359,6 +359,9 @@ namespace CGL
           break;
         fr = fr / 0.65f;
       }
+      
+      if (material.type != GLASS && material.type != REFRACTION && dot(hit.n, r.d) > 0.f)
+        hit.n = -hit.n;
 
       // Light at hit point, initial hit has fr of 1
       L_out += fr * bounce(scene, &rng, r, hit);

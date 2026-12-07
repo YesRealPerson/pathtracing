@@ -47,7 +47,7 @@ namespace CGL
     Vector3D S2 = cross(S, E1);
 
     float parallel = dot(S1, E1);
-    if (fabsf(parallel) < epsilon)
+    if (fabsf(parallel) <= epsilon * E1.norm() * E2.norm())
       return false;
     float det = 1.0f / parallel;
     float t = dot(S2, E2) * det;
