@@ -131,7 +131,9 @@ or `.gltf`.
 | `-m <n>` | max ray depth |
 | `-o <0/1>` | accumulate bounces of light |
 | `-D` | denoise the result with the OptiX AI denoiser (GPU) |
-| `-U` | live mode: trace at half size, denoiser upscales 2x (DLSS-style; with `-D`) |
+| `-U` | live mode: trace at half size, denoiser upscales 2x (DLSS-style; with `-D`). With `-f -D` the windowless render is upscaled the same way |
+| `-C` | keep glTF textures uncompressed (RGBA8). By default they are block-compressed to BC1 (opaque) / BC3 (with alpha) at load time: 8x / 4x less GPU memory, no visible difference |
+| `-M <size>` | downscale glTF normal / metallic-roughness maps (halving) until neither side exceeds `size` px, to save GPU memory. E.g. the 0.75 Morningstar bake needs this to fit in 32 GB |
 | `-K <r> <g> <b>` | constant sky radiance for rays that leave the scene (GPU; default black). Sponza: `-K 0.20 0.26 0.36` |
 | `-F <density> <albedo> <g>` | homogeneous fog filling the scene's bounding box (GPU). `density`: optical thickness across the box diagonal (0 = off; 1 loses ~63% of light crossing the whole scene); `albedo`: fraction scattered rather than absorbed (0–1); `g`: Henyey–Greenstein anisotropy (−1..1, > 0 forward, brightens light shafts). Sponza: `-F 1.0 0.9 0.6` |
 | `-x <stops>` | exposure (image scaled by 2^x, default 0) |

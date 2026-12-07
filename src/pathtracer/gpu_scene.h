@@ -57,12 +57,14 @@ typedef enum BSDFType{
   PBR
 } BSDFType_t;
 
-// One texture in the scene: a w x h block of packed RGBA8 texels
-// (sRGB-encoded, 0xAABBGGRR) inside GPUSceneView::texels.
+// One texture in the scene: a CUDA texture object over one image (a
+// block-compressed BC1 / BC3 or RGBA8 cudaArray, sRGB color + linear alpha).
+// The hardware does the decoding, sRGB -> linear, wrapping and bilinear
+// filtering. (UNREVIEWED CLAUDE CODE)
 typedef struct GPUTexture {
-  long long offset;   // index of the first texel
+  unsigned long long obj; // cudaTextureObject_t
   int w, h;
-  int wrap_s, wrap_t; // TextureWrap
+  int wrap_s, wrap_t;     // TextureWrap (also baked into obj)
 } GPUTexture_t;
 
 // A material slot's texture reference, including KHR_texture_transform:
@@ -148,7 +150,6 @@ typedef struct GPUSceneView {
   const GPUBSDF*      bsdfs; // indexed by GPUPrimitive::bsdf_id
   const GPULight*     lights;
   const GPUTexture*   textures;
-  const uint32_t*     texels;
   int num_primitives;
   int num_bsdfs;
   int num_lights;
@@ -219,8 +220,9 @@ struct GPUScene {
   // mode rebuilds the geometry, but the textures never change).
   GPUTexture* textures = nullptr;
   size_t num_textures = 0;
-  uint32_t* texels = nullptr;
-  size_t num_texels = 0;
+  std::vector<void*> tex_arrays;               // cudaArray_t, one per image
+  std::vector<unsigned long long> tex_objects; // cudaTextureObject_t, one per texture
+  size_t tex_bytes = 0;                        // texel memory of tex_arrays
   const TextureSet* uploaded_textures = nullptr; // identity of what's on device
 
   GPUScene() = default;
@@ -262,7 +264,6 @@ struct GPUScene {
     v.bsdfs = bsdfs;
     v.lights = lights;
     v.textures = textures;
-    v.texels = texels;
     v.num_primitives = (int)num_primitives;
     v.num_bsdfs = (int)num_bsdfs;
     v.num_lights = (int)num_lights;

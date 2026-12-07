@@ -234,7 +234,7 @@ namespace CGL
     double ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0).count();
     size_t b_prims = num_primitives * sizeof(GPUPrimitive_t);
-    size_t b_tex = num_texels * sizeof(uint32_t) + num_textures * sizeof(GPUTexture_t);
+    size_t b_tex = tex_bytes + num_textures * sizeof(GPUTexture_t);
     fprintf(stdout,
             "[GPUScene] Primitives %.1f MB, %zu textures %.1f MB "
             "(%.0f ms); total %.1f MB\n",
@@ -249,38 +249,89 @@ namespace CGL
     if (!set || set->textures.empty())
       return;
 
-    // One flat texel array; each image gets an offset. Several textures
-    // (image + wrap mode) may point at the same image.
-    std::vector<long long> image_offset(set->images.size(), 0);
-    size_t total = 0;
+    // (UNREVIEWED CLAUDE CODE) One cudaArray per image, in the image's own
+    // format: block-compressed arrays stay compressed in device memory and are
+    // decoded by the texture units on every fetch. Several textures (image +
+    // wrap mode) may share an array; each gets its own texture object, since
+    // the wrap mode is part of the texture object.
+    this->tex_arrays.assign(set->images.size(), nullptr);
     for (size_t i = 0; i < set->images.size(); i++)
     {
-      image_offset[i] = (long long)total;
-      total += set->images[i].rgba.size();
+      TextureImage &img = set->images[i];
+      cudaChannelFormatDesc desc;
+      const void *src;
+      size_t row_bytes, rows, bytes;
+      if (img.format == TEX_FMT_RGBA8)
+      {
+        desc = cudaCreateChannelDesc<uchar4>();
+        src = img.rgba.data();
+        row_bytes = (size_t)img.w * 4;
+        rows = img.h;
+        bytes = img.rgba.size() * 4;
+      }
+      else
+      {
+        // BC arrays are sized in texels but copied as rows of 4x4 blocks.
+        // The SRGB kinds decode color to linear in the texture unit; linear
+        // data (normal / metallic-roughness maps) uses the plain kinds.
+        if (img.format == TEX_FMT_BC1)
+          desc = img.srgb
+                     ? cudaCreateChannelDesc<cudaChannelFormatKindUnsignedBlockCompressed1SRGB>()
+                     : cudaCreateChannelDesc<cudaChannelFormatKindUnsignedBlockCompressed1>();
+        else
+          desc = img.srgb
+                     ? cudaCreateChannelDesc<cudaChannelFormatKindUnsignedBlockCompressed3SRGB>()
+                     : cudaCreateChannelDesc<cudaChannelFormatKindUnsignedBlockCompressed3>();
+        src = img.blocks.data();
+        row_bytes = (size_t)(img.w / 4) * (img.format == TEX_FMT_BC1 ? 8 : 16);
+        rows = img.h / 4;
+        bytes = img.blocks.size();
+      }
+      if (bytes != row_bytes * rows || bytes == 0)
+      {
+        fprintf(stderr, "[GPUScene] Texture image %zu has no texel data\n", i);
+        exit(1);
+      }
+      cudaArray_t arr;
+      CUDA_CALL(cudaMallocArray(&arr, &desc, img.w, img.h));
+      CUDA_CALL(cudaMemcpy2DToArray(arr, 0, 0, src, row_bytes, row_bytes, rows,
+                                    cudaMemcpyHostToDevice));
+      this->tex_arrays[i] = arr;
+      this->tex_bytes += bytes;
+      // The device copy lives as long as this GPUScene; drop the host copy
+      // now, so host memory peaks at one copy of the textures.
+      std::vector<uint32_t>().swap(img.rgba);
+      std::vector<uint8_t>().swap(img.blocks);
     }
 
+    auto address_mode = [](int wrap) {
+      return wrap == TEX_WRAP_CLAMP    ? cudaAddressModeClamp
+             : wrap == TEX_WRAP_MIRROR ? cudaAddressModeMirror
+                                       : cudaAddressModeWrap;
+    };
     std::vector<GPUTexture_t> textures;
     for (const TextureSampler &t : set->textures)
     {
       const TextureImage &img = set->images[t.image];
-      textures.push_back({image_offset[t.image], img.w, img.h, t.wrap_s, t.wrap_t});
-    }
-
-    CUDA_CALL(cudaMalloc(&this->texels, sizeof(uint32_t) * std::max<size_t>(total, 1)));
-    for (size_t i = 0; i < set->images.size(); i++)
-    {
-      const std::vector<uint32_t> &px = set->images[i].rgba;
-      if (!px.empty())
-        CUDA_CALL(cudaMemcpy(this->texels + image_offset[i], px.data(),
-                             sizeof(uint32_t) * px.size(), cudaMemcpyHostToDevice));
+      cudaResourceDesc res = {};
+      res.resType = cudaResourceTypeArray;
+      res.res.array.array = (cudaArray_t)this->tex_arrays[t.image];
+      cudaTextureDesc td = {};
+      td.addressMode[0] = address_mode(t.wrap_s);
+      td.addressMode[1] = address_mode(t.wrap_t);
+      td.filterMode = cudaFilterModeLinear;        // bilinear, as before
+      td.readMode = cudaReadModeNormalizedFloat;   // bytes -> [0, 1]
+      td.normalizedCoords = 1;                     // needed for wrap / mirror
+      // color: sRGB -> linear before filtering (alpha stays linear); data
+      // maps are read as stored
+      td.sRGB = img.srgb ? 1 : 0;
+      cudaTextureObject_t obj;
+      CUDA_CALL(cudaCreateTextureObject(&obj, &res, &td, nullptr));
+      this->tex_objects.push_back(obj);
+      textures.push_back({(unsigned long long)obj, img.w, img.h, t.wrap_s, t.wrap_t});
     }
     upload_array(&this->textures, textures);
     this->num_textures = textures.size();
-    this->num_texels = total;
-
-    // The device copy lives as long as this GPUScene; drop the host copy.
-    for (TextureImage &img : set->images)
-      std::vector<uint32_t>().swap(img.rgba);
     uploaded_textures = set;
   }
 
@@ -300,11 +351,16 @@ namespace CGL
   void GPUScene::free_textures()
   {
     CUDA_CALL(cudaFree(this->textures));
-    CUDA_CALL(cudaFree(this->texels));
+    for (unsigned long long obj : this->tex_objects)
+      CUDA_CALL(cudaDestroyTextureObject((cudaTextureObject_t)obj));
+    for (void *arr : this->tex_arrays)
+      if (arr)
+        CUDA_CALL(cudaFreeArray((cudaArray_t)arr));
     this->textures = nullptr;
     this->num_textures = 0;
-    this->texels = nullptr;
-    this->num_texels = 0;
+    this->tex_objects.clear();
+    this->tex_arrays.clear();
+    this->tex_bytes = 0;
     this->uploaded_textures = nullptr;
   }
 

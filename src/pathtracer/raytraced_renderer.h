@@ -364,6 +364,9 @@ public:
   std::atomic<bool> denoise{false}; ///< -D / G: show / save the OptiX-denoised image
                                    ///< (read by the GPU render thread too)
   bool upscale = false;           ///< -U: live mode renders at half size, upscaled 2x
+  /// -f with -D -U: the windowless render also traces at half size and lets
+  /// the denoiser upscale 2x (set by render_to_file). (UNREVIEWED CLAUDE CODE)
+  bool file_upscale = false;
   Vector3D sky;                   ///< -K: constant sky radiance (0 = black)
   float fog_density = 0.f;        ///< -F: see set_fog
   Vector3D fog_albedo = Vector3D(1.f);

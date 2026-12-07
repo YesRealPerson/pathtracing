@@ -10,6 +10,11 @@
 #define STBI_ONLY_JPEG
 #include "stb_image.h"
 
+// BC1 / BC3 (DXT1 / DXT5) block compression for textures. (UNREVIEWED CLAUDE CODE)
+#define STB_DXT_IMPLEMENTATION
+#define STB_DXT_STATIC
+#include "stb_dxt.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -109,6 +114,9 @@ struct Loader {
   const cgltf_data* data;
   const cgltf_options* options;
   std::string base_dir;  // directory of the file, for external image URIs
+  bool compress_textures; // block-compress images (BC1 / BC3) after decoding
+  int data_map_max_size;  // > 0: normal / metallic-roughness maps are halved
+                          // until neither side exceeds this (-M)
 
   std::unordered_map<const cgltf_material*, MaterialInfo*> materials;
   std::unordered_map<const cgltf_primitive*, TriMeshInfo*> meshes; // nullptr = skipped
@@ -119,8 +127,9 @@ struct Loader {
   BBox world_bounds;
 
   std::shared_ptr<TextureSet> textures = std::make_shared<TextureSet>();
-  std::unordered_map<const cgltf_image*, int> image_ids;
-  std::unordered_map<const cgltf_texture*, int> texture_ids;
+  // [0]: sRGB color slots, [1]: linear data slots (normal, metallic-roughness)
+  std::unordered_map<const cgltf_image*, int> image_ids[2];
+  std::unordered_map<const cgltf_texture*, int> texture_ids[2];
   std::vector<const cgltf_image*> images_to_decode;  // parallel to textures->images
 
   // Stats / warnings, reported once at the end instead of per object.
@@ -131,6 +140,7 @@ struct Loader {
   size_t n_pbr = 0, n_glass = 0, n_emissive = 0, n_normal_mapped = 0, n_mr_textured = 0;
   size_t n_textured = 0, n_textured_emission = 0, n_alpha = 0;
   size_t n_tex_unsupported = 0, n_tex_other_uv = 0, n_tex_decode_failed = 0;
+  std::atomic<size_t> n_bc1{0}, n_bc3{0}, n_rgba8{0}, n_data_downscaled{0};
   size_t n_prims_without_uv = 0, n_vertex_colors = 0;
   size_t n_lights = 0, n_spot = 0, n_area = 0;
   size_t n_extra_cameras = 0, n_ortho_cameras = 0;
@@ -138,10 +148,11 @@ struct Loader {
   double decode_ms = 0;
 
   Loader(SceneInfo* scene, const cgltf_data* data, const cgltf_options* options,
-         const std::string& base_dir)
-      : scene(scene), data(data), options(options), base_dir(base_dir) {}
+         const std::string& base_dir, bool compress_textures, int data_map_max_size)
+      : scene(scene), data(data), options(options), base_dir(base_dir),
+        compress_textures(compress_textures), data_map_max_size(data_map_max_size) {}
 
-  GPUTexRef texture_ref(const cgltf_texture_view& view);
+  GPUTexRef texture_ref(const cgltf_texture_view& view, bool linear = false);
   BSDF* make_bsdf(const cgltf_material& m);
   MaterialInfo* material(const cgltf_material* m);
   TriMeshInfo* convert_primitive(const cgltf_mesh& mesh, size_t pi);
@@ -159,9 +170,11 @@ struct Loader {
   Registers the texture a material slot uses and returns the slot's reference:
   texture index + KHR_texture_transform as a 2x3 matrix,
     uv' = T * R * S * uv   (offset, rotation, scale; as in the extension spec)
-  The image is decoded later (decode_images), once per image.
+  The image is decoded later (decode_images), once per image and color space:
+  linear is set for data slots (normal, metallic-roughness), whose texels are
+  not sRGB-encoded.
 */
-GPUTexRef Loader::texture_ref(const cgltf_texture_view& view) {
+GPUTexRef Loader::texture_ref(const cgltf_texture_view& view, bool linear) {
   GPUTexRef ref = gpu_no_texture();
   const cgltf_texture* tex = view.texture;
   if (!tex) return ref;
@@ -174,16 +187,19 @@ GPUTexRef Loader::texture_ref(const cgltf_texture_view& view) {
                      ? view.transform.texcoord : view.texcoord;
   if (texcoord != 0) n_tex_other_uv++;  // only TEXCOORD_0 is loaded
 
-  auto t = texture_ids.find(tex);
-  if (t == texture_ids.end()) {
+  auto& tex_ids = texture_ids[linear];
+  auto& img_ids = image_ids[linear];
+  auto t = tex_ids.find(tex);
+  if (t == tex_ids.end()) {
     const cgltf_image* img = tex->image;
-    auto im = image_ids.find(img);
+    auto im = img_ids.find(img);
     int image_id;
-    if (im == image_ids.end()) {
+    if (im == img_ids.end()) {
       image_id = (int)textures->images.size();
-      image_ids[img] = image_id;
+      img_ids[img] = image_id;
       TextureImage ti;
       ti.name = name_or(img->name, name_or(img->uri, "image_" + std::to_string(image_id)));
+      ti.srgb = !linear;
       textures->images.push_back(std::move(ti));
       images_to_decode.push_back(img);
     } else {
@@ -194,7 +210,7 @@ GPUTexRef Loader::texture_ref(const cgltf_texture_view& view) {
     s.image = image_id;
     s.wrap_s = wrap_mode(tex->sampler ? tex->sampler->wrap_s : 10497);
     s.wrap_t = wrap_mode(tex->sampler ? tex->sampler->wrap_t : 10497);
-    t = texture_ids.emplace(tex, (int)textures->textures.size()).first;
+    t = tex_ids.emplace(tex, (int)textures->textures.size()).first;
     textures->textures.push_back(s);
   }
   ref.tex = t->second;
@@ -266,14 +282,14 @@ BSDF* Loader::make_bsdf(const cgltf_material& m) {
     n_pbr++;
     PBRBSDF* pbr = new PBRBSDF(base, metallic, roughness);
     if (mr_view) {
-      pbr->metallic_roughness_tex = texture_ref(*mr_view);
+      pbr->metallic_roughness_tex = texture_ref(*mr_view, true);
       if (pbr->metallic_roughness_tex.tex >= 0) n_mr_textured++;
     }
     bsdf = pbr;
   }
 
   bsdf->base_color_tex = base_tex;
-  bsdf->normal_tex = texture_ref(m.normal_texture);
+  bsdf->normal_tex = texture_ref(m.normal_texture, true);
   bsdf->gpu_normal_scale = m.normal_texture.scale;
   if (bsdf->normal_tex.tex >= 0) n_normal_mapped++;
   if (m.alpha_mode != cgltf_alpha_mode_opaque) {
@@ -608,7 +624,47 @@ void Loader::visit(const cgltf_node* node) {
     visit(node->children[i]);
 }
 
-// Decodes textures->images[i] (RGBA8). Embedded (bufferView, the .glb case),
+// Block-compresses a decoded w x h RGBA8 image into out.blocks (w and h must
+// be multiples of 4): BC1 if every texel is opaque (8 bytes per 4x4 block,
+// 1/8 of RGBA8), otherwise BC3 (16 bytes per block, 1/4 of RGBA8, smooth
+// alpha). Endpoints are fit in the space the texels are stored in (sRGB for
+// color, linear for data maps).
+// (UNREVIEWED CLAUDE CODE)
+static void compress_bc(TextureImage& out, const stbi_uc* px) {
+  const int w = out.w, h = out.h;
+  bool opaque = true;
+  for (size_t i = 3, n = (size_t)w * h * 4; i < n && opaque; i += 4) opaque = px[i] == 255;
+  const int block_bytes = opaque ? 8 : 16;
+  const int bw = w / 4, bh = h / 4;
+  out.format = opaque ? TEX_FMT_BC1 : TEX_FMT_BC3;
+  out.blocks.resize((size_t)bw * bh * block_bytes);
+  unsigned char block[64];  // 4x4 RGBA texels, row-major
+  for (int by = 0; by < bh; by++)
+    for (int bx = 0; bx < bw; bx++) {
+      for (int j = 0; j < 4; j++)
+        memcpy(block + 16 * j, px + ((size_t)(by * 4 + j) * w + bx * 4) * 4, 16);
+      stb_compress_dxt_block(&out.blocks[((size_t)by * bw + bx) * block_bytes], block,
+                             opaque ? 0 : 1, STB_DXT_HIGHQUAL);
+    }
+}
+
+// Halves a w x h RGBA8 image (w, h even) with a 2x2 box filter, in place:
+// output texel o reads input texels at indices >= 2 * o, all of them before it
+// is written, so nothing unread is overwritten. (UNREVIEWED CLAUDE CODE)
+static void halve_rgba(stbi_uc* px, int w, int h) {
+  const int hw = w / 2, hh = h / 2;
+  for (int y = 0; y < hh; y++)
+    for (int x = 0; x < hw; x++) {
+      const stbi_uc* a = px + ((size_t)(2 * y) * w + 2 * x) * 4;
+      const stbi_uc* b = a + (size_t)w * 4;
+      stbi_uc o[4];
+      for (int c = 0; c < 4; c++) o[c] = (stbi_uc)((a[c] + a[c + 4] + b[c] + b[c + 4] + 2) / 4);
+      memcpy(px + ((size_t)y * hw + x) * 4, o, 4);
+    }
+}
+
+// Decodes textures->images[i] (RGBA8), then block-compresses it when
+// compress_textures is set and the size is a multiple of 4. Embedded (bufferView, the .glb case),
 // data: URI and external file images are supported.
 bool Loader::decode_image(size_t i, std::string& error) {
   const cgltf_image* img = images_to_decode[i];
@@ -646,10 +702,28 @@ bool Loader::decode_image(size_t i, std::string& error) {
             (img->mime_type ? std::string(" (") + img->mime_type + ")" : "");
     return false;
   }
+  // Data maps (normal, metallic-roughness) carry less visible detail than
+  // color, so they are the first to give up resolution when GPU memory is
+  // short (-M). Shading normals from the averaged map are renormalized on the
+  // GPU anyway.
+  if (!out.srgb && data_map_max_size > 0 && std::max(w, h) > data_map_max_size) {
+    while (std::max(w, h) > data_map_max_size && w % 2 == 0 && h % 2 == 0 && w >= 8 && h >= 8) {
+      halve_rgba(px, w, h);
+      w /= 2;
+      h /= 2;
+    }
+    n_data_downscaled++;
+  }
   out.w = w;
   out.h = h;
-  out.rgba.resize((size_t)w * h);
-  memcpy(out.rgba.data(), px, (size_t)w * h * 4);
+  if (compress_textures && w % 4 == 0 && h % 4 == 0) {
+    compress_bc(out, px);
+    (out.format == TEX_FMT_BC1 ? n_bc1 : n_bc3)++;
+  } else {
+    out.rgba.resize((size_t)w * h);
+    memcpy(out.rgba.data(), px, (size_t)w * h * 4);
+    n_rgba8++;
+  }
   stbi_image_free(px);
   return true;
 }
@@ -699,8 +773,11 @@ void Loader::finish() {
   decode_images();
   if (!textures->textures.empty()) scene->textures = textures;
 
-  size_t texels = 0;
-  for (const TextureImage& img : textures->images) texels += (size_t)img.w * img.h;
+  size_t texels = 0, gpu_bytes = 0;
+  for (const TextureImage& img : textures->images) {
+    texels += (size_t)img.w * img.h;
+    gpu_bytes += img.format == TEX_FMT_RGBA8 ? img.rgba.size() * 4 : img.blocks.size();
+  }
 
   GLTF_LOG(" |- " << n_mesh_nodes << " mesh nodes (" << n_instanced_nodes
            << " instanced), " << n_scene_tris << " triangles in scene ("
@@ -712,8 +789,15 @@ void Loader::finish() {
            << " emissive on a reflective surface, " << n_alpha << " with alpha");
   GLTF_LOG(" |- textures: " << textures->textures.size() << " textures, "
            << textures->images.size() << " of " << data->images_count
-           << " images decoded (" << texels * 4 / (1024 * 1024) << " MB RGBA8) in "
+           << " images decoded (" << texels * 4 / (1024 * 1024) << " MB as RGBA8) in "
            << (int)decode_ms << " ms");
+  if (n_bc1 + n_bc3)
+    GLTF_LOG(" |- texture compression: " << n_bc1 << " BC1, " << n_bc3 << " BC3, "
+             << n_rgba8 << " uncompressed; " << gpu_bytes / (1024 * 1024)
+             << " MB on the GPU");
+  if (n_data_downscaled)
+    GLTF_LOG(" |- " << n_data_downscaled << " normal / metallic-roughness maps downscaled to "
+             << data_map_max_size << " px or less (-M)");
   GLTF_LOG(" |- " << n_lights << " lights (" << n_spot << " spot, " << n_area
            << " area from extras), camera: "
            << (camera ? camera->name : std::string("none (orbiting scene bbox)")));
@@ -765,7 +849,8 @@ bool is_gltf_path(const std::string& path) {
   return ext == "glb" || ext == "gltf";
 }
 
-int load(const char* filename, SceneInfo* sceneInfo) {
+int load(const char* filename, SceneInfo* sceneInfo, bool compress_textures,
+         int data_map_max_size) {
   auto t0 = std::chrono::steady_clock::now();
 
   cgltf_options options = {};
@@ -817,7 +902,7 @@ int load(const char* filename, SceneInfo* sceneInfo) {
   size_t slash = path.find_last_of("/\\");
   std::string base_dir = slash == std::string::npos ? "" : path.substr(0, slash + 1);
 
-  Loader loader(sceneInfo, data, &options, base_dir);
+  Loader loader(sceneInfo, data, &options, base_dir, compress_textures, data_map_max_size);
   const cgltf_scene* sc = data->scene ? data->scene
                         : (data->scenes_count ? &data->scenes[0] : nullptr);
   if (sc) {

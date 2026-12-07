@@ -175,140 +175,61 @@ namespace CGL
   }
   // ---- Textures --------------------------------------------------------------
 
-  __device__ inline int wrap_texel(int i, int n, int mode)
+  // (UNREVIEWED CLAUDE CODE) Hardware texture coordinates lose sub-texel
+  // precision far from 0, so huge (tiled) UVs are first moved back near
+  // [0, 1). Shifting by whole periods (1 for repeat, 2 for mirror) doesn't
+  // change the result; clamp needs no help.
+  __device__ inline float reduce_tex_coord(float t, int mode)
   {
-    if (mode == TEX_WRAP_CLAMP)
-      return min(max(i, 0), n - 1);
+    if (mode == TEX_WRAP_REPEAT)
+      return t - floorf(t);
     if (mode == TEX_WRAP_MIRROR)
-    {
-      int period = 2 * n;
-      int k = i % period;
-      if (k < 0)
-        k += period;
-      return k < n ? k : period - 1 - k;
-    }
-    int k = i % n; // repeat
-    return k < 0 ? k + n : k;
+      return t - 2.f * floorf(0.5f * t);
+    return t;
   }
 
-  // sRGB byte -> linear float, by table: a bilinear sRGB lookup would
-  // otherwise cost 12 powf calls. The table is initialized at compile time
-  // (generated from the sRGB EOTF), so the OptiX module needs no host setup.
-  static __constant__ const float k_srgb_to_linear[256] = {
-      0.f, 0.000303526984f, 0.000607053967f, 0.000910580951f, 0.00121410793f, 0.00151763492f,
-      0.0018211619f, 0.00212468888f, 0.00242821587f, 0.00273174285f, 0.00303526984f,
-      0.00334653576f, 0.00367650732f, 0.00402471702f, 0.00439144204f, 0.00477695348f,
-      0.0051815167f, 0.00560539162f, 0.00604883302f, 0.00651209079f, 0.00699541019f,
-      0.00749903204f, 0.00802319299f, 0.00856812562f, 0.0091340587f, 0.00972121732f,
-      0.010329823f, 0.010960094f, 0.0116122452f, 0.0122864884f, 0.0129830323f, 0.013702083f,
-      0.0144438436f, 0.0152085144f, 0.0159962934f, 0.0168073758f, 0.0176419545f, 0.0185002201f,
-      0.019382361f, 0.0202885631f, 0.0212190104f, 0.0221738848f, 0.0231533662f, 0.0241576324f,
-      0.0251868596f, 0.0262412219f, 0.0273208916f, 0.0284260395f, 0.0295568344f, 0.0307134437f,
-      0.0318960331f, 0.0331047666f, 0.0343398068f, 0.0356013149f, 0.0368894504f, 0.0382043716f,
-      0.0395462353f, 0.0409151969f, 0.0423114106f, 0.0437350293f, 0.0451862044f, 0.0466650863f,
-      0.0481718242f, 0.049706566f, 0.0512694584f, 0.052860647f, 0.0544802764f, 0.05612849f,
-      0.0578054302f, 0.0595112382f, 0.0612460542f, 0.0630100177f, 0.0648032667f, 0.0666259386f,
-      0.0684781698f, 0.0703600957f, 0.0722718507f, 0.0742135684f, 0.0761853815f, 0.0781874218f,
-      0.0802198203f, 0.0822827071f, 0.0843762115f, 0.086500462f, 0.0886555863f, 0.0908417112f,
-      0.0930589628f, 0.0953074666f, 0.0975873471f, 0.0998987282f, 0.102241733f, 0.104616484f,
-      0.107023103f, 0.109461711f, 0.111932428f, 0.114435374f, 0.116970668f, 0.119538428f,
-      0.122138772f, 0.124771818f, 0.12743768f, 0.130136477f, 0.132868322f, 0.13563333f,
-      0.138431615f, 0.141263291f, 0.144128471f, 0.147027266f, 0.14995979f, 0.152926152f,
-      0.155926464f, 0.158960835f, 0.162029376f, 0.165132195f, 0.1682694f, 0.171441101f,
-      0.174647404f, 0.177888416f, 0.181164244f, 0.184474995f, 0.187820772f, 0.191201683f,
-      0.19461783f, 0.19806932f, 0.201556254f, 0.205078736f, 0.20863687f, 0.212230757f,
-      0.2158605f, 0.2195262f, 0.223227957f, 0.226965874f, 0.230740049f, 0.234550582f,
-      0.238397574f, 0.242281122f, 0.246201327f, 0.250158285f, 0.254152094f, 0.258182853f,
-      0.262250658f, 0.266355605f, 0.270497791f, 0.274677312f, 0.278894263f, 0.28314874f,
-      0.287440838f, 0.29177065f, 0.296138271f, 0.300543794f, 0.304987314f, 0.309468923f,
-      0.313988713f, 0.318546778f, 0.323143209f, 0.327778098f, 0.332451536f, 0.337163615f,
-      0.341914425f, 0.346704056f, 0.3515326f, 0.356400144f, 0.36130678f, 0.366252596f,
-      0.37123768f, 0.376262123f, 0.381326011f, 0.386429434f, 0.391572478f, 0.396755231f,
-      0.40197778f, 0.407240212f, 0.412542613f, 0.417885071f, 0.42326767f, 0.428690497f,
-      0.434153636f, 0.439657174f, 0.445201195f, 0.450785783f, 0.456411023f, 0.462077f,
-      0.467783796f, 0.473531496f, 0.479320183f, 0.48514994f, 0.49102085f, 0.496932995f,
-      0.502886458f, 0.508881321f, 0.514917665f, 0.520995573f, 0.527115126f, 0.533276404f,
-      0.539479489f, 0.545724461f, 0.552011402f, 0.55834039f, 0.564711506f, 0.571124829f,
-      0.57758044f, 0.584078418f, 0.590618841f, 0.597201788f, 0.603827339f, 0.610495571f,
-      0.617206562f, 0.623960392f, 0.630757136f, 0.637596874f, 0.644479682f, 0.651405637f,
-      0.658374817f, 0.665387298f, 0.672443157f, 0.67954247f, 0.686685312f, 0.693871761f,
-      0.701101892f, 0.70837578f, 0.715693501f, 0.723055129f, 0.73046074f, 0.737910409f,
-      0.74540421f, 0.752942217f, 0.760524505f, 0.768151147f, 0.775822218f, 0.783537792f,
-      0.79129794f, 0.799102738f, 0.806952258f, 0.814846572f, 0.822785754f, 0.830769877f,
-      0.838799012f, 0.846873232f, 0.854992608f, 0.863157213f, 0.871367119f, 0.879622397f,
-      0.887923118f, 0.896269353f, 0.904661174f, 0.913098652f, 0.921581856f, 0.930110858f,
-      0.938685728f, 0.947306537f, 0.955973353f, 0.964686248f, 0.97344529f, 0.98225055f,
-      0.991102097f, 1.f
-  };
-  __device__ inline float srgb_to_linear(uint32_t byte)
-  {
-    return k_srgb_to_linear[byte & 0xff];
-  }
-
-  // srgb: color data (base color, emission). Otherwise the bytes are taken
-  // as linear 0..1 (normal maps, metallic-roughness), as glTF specifies.
-  __device__ inline Vector3D texel_linear(uint32_t t, bool srgb)
-  {
-    if (!srgb)
-      return Vector3D((t & 0xff) * (1.f / 255.f), ((t >> 8) & 0xff) * (1.f / 255.f),
-                      ((t >> 16) & 0xff) * (1.f / 255.f));
-    return Vector3D(srgb_to_linear(t & 0xff),
-                    srgb_to_linear((t >> 8) & 0xff),
-                    srgb_to_linear((t >> 16) & 0xff));
-  }
-
-  // Bilinear lookup with the slot's KHR_texture_transform applied. Filtering
-  // happens in linear space. (No mipmaps: the many samples per pixel already
-  // average the texture over each pixel's footprint.)
-  __device__ inline Vector3D sample_texture(const GPUSceneView &scene, const GPUTexRef &ref,
-                                            float u, float v, bool srgb = true)
+  // Bilinear lookup (RGB in linear space, A) with the slot's
+  // KHR_texture_transform applied. The texture object does the BC decoding,
+  // sRGB -> linear (before filtering), wrapping and filtering. (No mipmaps:
+  // the many samples per pixel already average the texture over each pixel's
+  // footprint.) Returns false for a non-finite UV.
+  __device__ inline bool fetch_texture(const GPUSceneView &scene, const GPUTexRef &ref,
+                                       float u, float v, float4 *out)
   {
     const GPUTexture &tex = scene.textures[ref.tex];
     float tu = ref.m[0] * u + ref.m[1] * v + ref.m[2];
     float tv = ref.m[3] * u + ref.m[4] * v + ref.m[5];
     if (!isfinite(tu) || !isfinite(tv))
+      return false;
+    *out = tex2D<float4>((cudaTextureObject_t)tex.obj, reduce_tex_coord(tu, tex.wrap_s),
+                         reduce_tex_coord(tv, tex.wrap_t));
+    return true;
+  }
+
+  // srgb: kept for the callers' benefit (color vs. data slot). The color
+  // space is a property of the image itself: the loader marks images used by
+  // normal / metallic-roughness slots as linear and the texture object then
+  // skips the sRGB decode (see GPUScene::upload_textures).
+  __device__ inline Vector3D sample_texture(const GPUSceneView &scene, const GPUTexRef &ref,
+                                            float u, float v, bool srgb = true)
+  {
+    (void)srgb;
+    float4 c;
+    if (!fetch_texture(scene, ref, u, v, &c))
       return Vector3D(1.f);
-
-    float x = tu * tex.w - 0.5f, y = tv * tex.h - 0.5f;
-    float fx = floorf(x), fy = floorf(y);
-    float ax = x - fx, ay = y - fy;
-    // keep the integer math in range for huge (tiled) UVs
-    int ix = (int)fmodf(fx, (float)(tex.w * 1024)), iy = (int)fmodf(fy, (float)(tex.h * 1024));
-    int x0 = wrap_texel(ix, tex.w, tex.wrap_s), x1 = wrap_texel(ix + 1, tex.w, tex.wrap_s);
-    int y0 = wrap_texel(iy, tex.h, tex.wrap_t), y1 = wrap_texel(iy + 1, tex.h, tex.wrap_t);
-
-    const uint32_t *px = scene.texels + tex.offset;
-    Vector3D c00 = texel_linear(px[(size_t)y0 * tex.w + x0], srgb);
-    Vector3D c10 = texel_linear(px[(size_t)y0 * tex.w + x1], srgb);
-    Vector3D c01 = texel_linear(px[(size_t)y1 * tex.w + x0], srgb);
-    Vector3D c11 = texel_linear(px[(size_t)y1 * tex.w + x1], srgb);
-    return (c00 * (1.f - ax) + c10 * ax) * (1.f - ay) + (c01 * (1.f - ax) + c11 * ax) * ay;
+    return Vector3D(c.x, c.y, c.z);
   }
 
   // ---- Alpha (cut-out) testing ------------------------------------------------
 
-  // Bilinear lookup of a texture's alpha channel (stored linear, 0..255).
+  // Bilinear lookup of a texture's alpha channel (linear, 0..1).
   __device__ inline float sample_alpha(const GPUSceneView &scene, const GPUTexRef &ref,
                                        float u, float v)
   {
-    const GPUTexture &tex = scene.textures[ref.tex];
-    float tu = ref.m[0] * u + ref.m[1] * v + ref.m[2];
-    float tv = ref.m[3] * u + ref.m[4] * v + ref.m[5];
-    if (!isfinite(tu) || !isfinite(tv))
+    float4 c;
+    if (!fetch_texture(scene, ref, u, v, &c))
       return 1.f;
-    float x = tu * tex.w - 0.5f, y = tv * tex.h - 0.5f;
-    float fx = floorf(x), fy = floorf(y);
-    float ax = x - fx, ay = y - fy;
-    int ix = (int)fmodf(fx, (float)(tex.w * 1024)), iy = (int)fmodf(fy, (float)(tex.h * 1024));
-    int x0 = wrap_texel(ix, tex.w, tex.wrap_s), x1 = wrap_texel(ix + 1, tex.w, tex.wrap_s);
-    int y0 = wrap_texel(iy, tex.h, tex.wrap_t), y1 = wrap_texel(iy + 1, tex.h, tex.wrap_t);
-    const uint32_t *px = scene.texels + tex.offset;
-    float a00 = (float)(px[(size_t)y0 * tex.w + x0] >> 24);
-    float a10 = (float)(px[(size_t)y0 * tex.w + x1] >> 24);
-    float a01 = (float)(px[(size_t)y1 * tex.w + x0] >> 24);
-    float a11 = (float)(px[(size_t)y1 * tex.w + x1] >> 24);
-    return ((a00 * (1.f - ax) + a10 * ax) * (1.f - ay) + (a01 * (1.f - ax) + a11 * ax) * ay) *
-           (1.f / 255.f);
+    return c.w;
   }
 
   __device__ inline uint32_t hash_u32(uint32_t x)
@@ -771,6 +692,43 @@ namespace CGL
     if (scene.num_lights == 0)
       return L_out;
     const Vector3D hit_p = p;
+
+    // (UNREVIEWED CLAUDE CODE) A few point / spot / directional lights only:
+    // a delta light has one direction, so repeated samples of it are identical
+    // shadow rays. Evaluate each light exactly once instead of -l RIS samples
+    // (what the per-light loop in pure does with n = 1 for these lights).
+    const int MAX_EXACT_LIGHTS = 8;
+    bool all_delta = scene.num_lights <= MAX_EXACT_LIGHTS;
+    for (int i = 0; all_delta && i < scene.num_lights; i++)
+    {
+      const int t = scene.lights[i].type;
+      all_delta = t == GPU_LIGHT_POINT || t == GPU_LIGHT_SPOT ||
+                  t == GPU_LIGHT_DIRECTIONAL || t == GPU_LIGHT_UNKNOWN;
+    }
+    if (all_delta)
+    {
+      for (int i = 0; i < scene.num_lights; i++)
+      {
+        const GPULight &light = scene.lights[i];
+        if (light.type == GPU_LIGHT_UNKNOWN)
+          continue;
+        Vector3D wi;
+        float dist, pdf;
+        const Vector3D L = sample_L(light, rng, hit_p, &wi, &dist, &pdf); // no random numbers used
+        const Vector3D e = eval(wi);
+        if (e.x <= 0.f && e.y <= 0.f && e.z <= 0.f)
+          continue;
+        const Vector3D c = e * L * fog_transmittance(scene, hit_p, wi, dist);
+        if (!(c.x > 0.f || c.y > 0.f || c.z > 0.f))
+          continue;
+        const float d_end =
+            isfinite(dist) ? fmaxf(dist * (1.f - 1e-5f) - EPS_F2, 0.f) : dist;
+        if (!tracer.any(make_gpu_ray(o, wi, 0.f, d_end)))
+          L_out += c;
+      }
+      return L_out;
+    }
+
     const int RIS_CANDIDATES = min(32, scene.num_lights);
     for (int s = 0; s < scene.ns_area_light; s++)
     {
